@@ -13,6 +13,10 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
 
+### Fixed
+
+- A file `push` no longer deletes the target's images when your local copy was pulled without them, which is the default. New local uploads are still sent. With `clone_images: true` or `push --clone-images`, a push mirrors `wp-content/uploads` as before and deletes what is missing locally.
+
 ## [0.10.0] - 2026-11-05
 
 ### Added
