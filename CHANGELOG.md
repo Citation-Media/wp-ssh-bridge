@@ -6,7 +6,7 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ### Changed
 
-- Build with Go 1.25. Building from source now needs Go 1.25 or newer, and the macOS binaries need macOS 12 Monterey or later.
+- Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
 
 ## [0.10.0] - 2026-11-05
 
