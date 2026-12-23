@@ -24,6 +24,9 @@ type App struct {
 	remoteWPCLIModes   map[string]string
 	remotePHPFunctions map[string]remotePHPFunctionOverride
 	sshSessions        *sshSessionPool
+	// dumpURLs is the URL replacement the import already did, so the step after it does not
+	// repeat it. A DDEV-native pull imports in another process and leaves it nil.
+	dumpURLs *dumpURLRewrite
 	// stdinTerminal overrides the terminal check on Stdin, for tests.
 	stdinTerminal func() bool
 }

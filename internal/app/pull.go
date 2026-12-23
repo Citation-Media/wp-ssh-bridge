@@ -374,9 +374,14 @@ func (a *App) runPostPullHooks(ctx context.Context, adapter runtimeAdapter, cfg 
 // not added. Without a target URL or domain mapping the site keeps the source URL instead
 // of a development fallback such as https://localhost.
 func (a *App) moveClonedSiteURL(ctx context.Context, projectRoot string, cfg Config) error {
-	pairs, ok := a.siteURLReplacementPairs(ctx, projectRoot, cfg)
-	if !ok {
-		return nil
+	var pairs []replacementPair
+	if a.dumpURLs != nil {
+		pairs = a.dumpURLs.pairs
+	} else {
+		var ok bool
+		if pairs, ok = a.siteURLReplacementPairs(ctx, projectRoot, cfg); !ok {
+			return nil
+		}
 	}
 	if len(pairs) == 0 {
 		a.UI.Info("Keeping the source site URL: no target URL is configured. Set local_url, WP_SSH_PULL_LOCAL_URL, or --local-url, or add a pull domain mapping, to move the clone to another domain.")
@@ -393,6 +398,9 @@ func (a *App) moveClonedSiteURL(ctx context.Context, projectRoot string, cfg Con
 		}); err != nil {
 			return err
 		}
+	}
+	if a.dumpURLs != nil {
+		return a.replaceLeftoverURLs(ctx, projectRoot, cfg, a.dumpURLs)
 	}
 	return a.applySiteURLReplacements(ctx, projectRoot, cfg, pairs)
 }
@@ -769,6 +777,9 @@ if (is_readable($ddev_settings) && !defined('DB_USER')) {
 
 // replaceSiteURLs updates single-site and multisite URLs after database import.
 func (a *App) replaceSiteURLs(ctx context.Context, projectRoot string, cfg Config) error {
+	if a.dumpURLs != nil {
+		return a.replaceLeftoverURLs(ctx, projectRoot, cfg, a.dumpURLs)
+	}
 	pairs, ok := a.siteURLReplacementPairs(ctx, projectRoot, cfg)
 	if !ok {
 		return nil
@@ -792,13 +803,17 @@ func (a *App) siteURLReplacementPairs(ctx context.Context, projectRoot string, c
 	if _, err := os.Stat(filepath.Join(wpRoot, "wp-config.php")); err != nil {
 		return nil, false
 	}
+	return a.replacementPairsFrom(projectRoot, cfg, a.storedSiteURL(ctx, projectRoot, cfg)), true
+}
 
+// replacementPairsFrom returns the configured domain mappings plus the pairs that move
+// oldURL, the URL the pulled database stores, to the local URL.
+func (a *App) replacementPairsFrom(projectRoot string, cfg Config, oldURL string) []replacementPair {
 	pairs := []replacementPair{}
 	for _, configured := range cfg.PullDomainReplacements {
 		pairs = append(pairs, replacementPairsForConfiguredDomain(configured)...)
 	}
 
-	oldURL := a.storedSiteURL(ctx, projectRoot, cfg)
 	newURL := localSiteURL(projectRoot, cfg)
 	if oldURL != "" && newURL != "" {
 		autoPairs := replacementPairsForURLs(oldURL, newURL)
@@ -817,7 +832,7 @@ func (a *App) siteURLReplacementPairs(ctx context.Context, projectRoot string, c
 		}
 		pairs = append(pairs, autoPairs...)
 	}
-	return uniqueReplacementPairs(pairs), true
+	return uniqueReplacementPairs(pairs)
 }
 
 // storedSiteURL returns the local home URL as the database stores it, falling back to
@@ -1173,12 +1188,6 @@ func (a *App) importLocalDB(ctx context.Context, root string, cfg Config, before
 	}
 	defer file.Close()
 
-	gzipReader, err := gzip.NewReader(file)
-	if err != nil {
-		return err
-	}
-	defer gzipReader.Close()
-
 	tempFile, err := os.CreateTemp(downloadsDir(root), "db-*.sql")
 	if err != nil {
 		return err
@@ -1186,10 +1195,45 @@ func (a *App) importLocalDB(ctx context.Context, root string, cfg Config, before
 	tempPath := tempFile.Name()
 	defer os.Remove(tempPath)
 
+	a.dumpURLs = nil
 	collector := &createTableCollector{}
-	if _, err := io.Copy(tempFile, io.TeeReader(gzipReader, collector)); err != nil {
-		_ = tempFile.Close()
+	unpack := func(rewrite *dumpURLRewrite) error {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := tempFile.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if err := tempFile.Truncate(0); err != nil {
+			return err
+		}
+		gzipReader, err := gzip.NewReader(file)
+		if err != nil {
+			return err
+		}
+		defer gzipReader.Close()
+		*collector = createTableCollector{}
+		dump := io.TeeReader(gzipReader, collector)
+		if rewrite != nil {
+			return rewrite.run(dump, tempFile)
+		}
+		_, err = io.Copy(tempFile, dump)
 		return err
+	}
+	if rewrite := a.planDumpURLRewrite(root, cfg, dumpPath); rewrite != nil {
+		if err := a.runStep("Replacing WordPress URLs in the database export", "WordPress URLs replaced in the database export", func() error {
+			return unpack(rewrite)
+		}); err == nil {
+			a.dumpURLs = rewrite
+		} else {
+			a.UI.Warning("Replacing URLs with WP-CLI after the import instead: %s", err)
+		}
+	}
+	if a.dumpURLs == nil {
+		if err := unpack(nil); err != nil {
+			_ = tempFile.Close()
+			return err
+		}
 	}
 	if err := tempFile.Close(); err != nil {
 		return err

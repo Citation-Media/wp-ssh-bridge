@@ -64,15 +64,15 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     4. Sync files with rsync `--delete`, minus the exclusions.
     5. In DDEV, read the source's `wp-config.php` over SSH, remove the database settings, replace salts and other secrets, and only then write it locally, so production credentials never reach a file and WP-CLI reaches the DDEV database.
     6. Enable local maintenance mode, when a WordPress site is already installed locally.
-    7. Import the dump locally, then delete the local copy of it. After a successful import, remove the local tables the dump did not contain, as `db_reset` sets.
+    7. Replace the site URLs in the dump, including the multisite domain tables, and import it locally, then delete the local copy of it. After a successful import, remove the local tables the dump did not contain, as `db_reset` sets.
     8. Point the local `$table_prefix` at the imported tables when the source uses a different prefix. Tables are not renamed.
     9. Rewrite `wp-config.php` URL constants for the local environment, except in wp-env.
-    10. Search-replace URLs and multisite domains, per blog and in the `site` and `blogs` tables.
+    10. Search-replace the URLs step 7 left out: those in columns with a unique key, or all of them when the dump could not be read.
     11. Deactivate and delete blocked plugins that are actually installed.
     12. Rebuild page builder CSS for Elementor, Bricks, and Beaver Builder when installed. Failures are warnings only.
     13. Disable maintenance mode, including after a failed step.
 
-    This is the direct `wp-ssh-bridge pull`. A native `ddev pull wp-ssh` lets DDEV import the dump itself, so it runs without maintenance mode and always empties the database first; the prefix, URL, plugin, and page builder steps are the same.
+    This is the direct `wp-ssh-bridge pull`. A native `ddev pull wp-ssh` lets DDEV import the dump itself, so it runs without maintenance mode and always empties the database first; the prefix, plugin, and page builder steps are the same, and WP-CLI replaces the URLs after the import.
 
   </Tab>
   <Tab title="Push">
@@ -97,9 +97,9 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     3. Export the installation's tables on the source and download the dump.
     4. Sync files additively, including uploads and `wp-config.php`.
     5. Write the target database credentials into the copied `wp-config.php`.
-    6. Import the database using those credentials, in maintenance mode when a WordPress site is already installed at the target and `--clean-target` is not set.
+    6. Replace the URLs from the configured mappings in the dump and import it using those credentials, in maintenance mode when a WordPress site is already installed at the target and `--clean-target` is not set.
     7. Before the import, stop if `wp-config.php` resolves to another database or the import would overwrite a table outside the previous installation. After a successful import, remove the previous installation's tables the dump did not contain, as `db_reset` sets, and with `--db-prefix` rename the imported tables and prefix-derived keys.
-    8. Search-replace URLs from the configured mappings. No development rewrites, no plugin cleanup.
+    8. Search-replace the URLs step 6 left out, as in a pull. No development rewrites, no plugin cleanup.
     9. Rebuild page builder CSS for Elementor, Bricks, and Beaver Builder when installed. Failures are warnings only.
 
   </Tab>
@@ -133,7 +133,8 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
 
 Getting URLs right is most of what makes a copied site usable.
 
-- **Search-replace** runs through WP-CLI, so serialised data in post meta and options is handled correctly.
+- **In a direct pull and a clone**, the CLI replaces URLs in the database export before the import, which is several times faster than updating the imported rows. Serialised data in post meta and options stays valid. As with WP-CLI, `guid` columns and primary keys keep their values. Columns with a unique key are left to WP-CLI after the import.
+- **In a push and a native `ddev pull`**, and when the export cannot be read, WP-CLI search-replace does all of it after the import.
 - **Multisite** is covered per blog, plus the `wp_site` and `wp_blogs` domain tables.
 - **Protocol-less mappings** such as `example.com` to `example.ddev.site` are preferred, because multisite tables and constants such as `DOMAIN_CURRENT_SITE` store bare hosts. Such a mapping is applied once to bare domains and once to hosts inside complete URLs, including the awkward case where the local host contains the production host, as in `example.com.ddev.site`.
 - **`wp-config.php` constants** are rewritten after the import, so `WP_HOME`, `WP_SITEURL`, and `DOMAIN_CURRENT_SITE` cannot override the database. In DDEV mode they are written as DDEV environment variables, preferring `DDEV_PRIMARY_URL_WITHOUT_PORT`; in standalone mode as literal values. wp-env is the exception: its generated `wp-config.php` already points at the local URL, so the CLI leaves it alone.
