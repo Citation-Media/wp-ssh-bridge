@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
+SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -25,6 +25,7 @@ describe_scenario() {
         pull-legacy) echo "pull through a host without rsync, with exec() disabled and legacy MariaDB names" ;;
         page-builders) echo "cache rebuild runs, a failing builder only warns, --skip-cache-rebuild skips it" ;;
         push-new-host) echo "push into a new host prepared per the migration guide" ;;
+        push-keeps-maintenance) echo "the target stays in maintenance mode until its URLs are replaced" ;;
         push-prefix-mismatch) echo "push stops before anything changes when the target uses another prefix" ;;
         push-after-skip-import) echo "push exports the local database even after pull --skip-import" ;;
         push-refuses-pseudonyms) echo "push stops before it overwrites real customers with pseudonyms" ;;
@@ -316,6 +317,23 @@ scenario_push_keeps_pull_omissions() {
     expect_path target "$site/$uploads/product.zip"
     expect_path target "$site/$uploads/new.zip"
     expect_no_path target "$site/stale.txt"
+}
+
+scenario_push_keeps_maintenance() {
+    seed source workstation
+    SEED_PREFIX=abc_ seed target-site
+    local status=0
+    pull_workstation_real || status=$?
+    expect_ok "pull succeeds" "$status"
+    status=0
+    cli workstation /work push --silent || status=$?
+    expect_ok "push succeeds" "$status"
+    expect_output "Remote maintenance mode enabled"
+    # WP-CLI cannot deactivate a mode the file sync already ended.
+    expect_output "Remote maintenance mode disabled"
+    expect_no_output "Could not disable remote maintenance mode"
+    expect_no_path target /var/www/site/.maintenance
+    expect_eq "home on the target is the push URL" "$(option target abc_ home)" https://target.wpsb.test
 }
 
 scenario_push_prefix_mismatch() {

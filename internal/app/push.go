@@ -83,7 +83,7 @@ func (a *App) dbPush(ctx context.Context, projectRoot string, cfg Config, useSCP
 		fmt.Sprintf("cleanup() { rm -f %s %s || true; %s; };", shellQuote(remoteDump), shellQuote(remoteDumpGZ), mariaDBCleanup),
 		"trap cleanup INT TERM HUP EXIT;",
 		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)) + ";",
-		remoteWPCLIPrelude(target),
+		a.remoteWPCLIPrelude(target),
 		mariaDBSetup,
 		fmt.Sprintf("gzip -dc %s > %s;", shellQuote(remoteDumpGZ), shellQuote(remoteDump)),
 		fmt.Sprintf("wp_ssh_wp --allow-root db import %s;", shellQuote(remoteDump)),
@@ -204,9 +204,19 @@ func (a *App) postPush(ctx context.Context, projectRoot string, cfg Config) erro
 	if err := a.openSSHSession(ctx, projectRoot, target); err != nil {
 		return fmt.Errorf("push target SSH connection failed: %w", err)
 	}
-	for _, pair := range uniqueReplacementPairs(pairs) {
+	// Without preflight this process does not know yet how WP-CLI starts on the target. A
+	// failure is left to the first command that needs it, which probes again.
+	if a.remoteWPCLIModes[remoteTargetKey(target)] == "" {
+		_ = a.detectRemoteWPCLI(ctx, projectRoot, target)
+	}
+	unique := uniqueReplacementPairs(pairs)
+	multisite := len(unique) > 0 && a.remoteIsMultisite(ctx, projectRoot, target)
+	for _, pair := range unique {
 		if err := a.runRemoteSearchReplace(ctx, projectRoot, target, pair.old, pair.new); err != nil {
 			return err
+		}
+		if !multisite {
+			continue
 		}
 		if err := a.replaceRemoteMultisiteDomains(ctx, projectRoot, target, pair.old, pair.new); err != nil {
 			return err
@@ -271,6 +281,9 @@ func buildPushRsyncExcludes() []string {
 		".git/",
 		".ddev/",
 		".wp-ssh/",
+		// WordPress keeps maintenance mode in this file. Mirroring it away would open the
+		// target to visitors while its database still holds the local URLs.
+		".maintenance",
 		"wp-config.php",
 		"wp-config-ddev.php",
 	}
@@ -304,17 +317,14 @@ func (a *App) runRemoteSearchReplace(ctx context.Context, projectRoot string, ta
 	})
 }
 
-// replaceRemoteMultisiteDomains updates wp_site and wp_blogs domain columns remotely.
+// replaceRemoteMultisiteDomains updates wp_site and wp_blogs domain columns on a multisite
+// target.
 func (a *App) replaceRemoteMultisiteDomains(ctx context.Context, projectRoot string, target RemoteTarget, oldBase string, newBase string) error {
 	oldDomain := replacementHost(oldBase)
 	newDomain := replacementHost(newBase)
 	if oldDomain == "" || newDomain == "" || oldDomain == newDomain {
 		return nil
 	}
-	if !a.remoteIsMultisite(ctx, projectRoot, target) {
-		return nil
-	}
-
 	prefix := strings.TrimSpace(a.remoteWPOutput(ctx, projectRoot, target, "db", "prefix"))
 	if !validTablePrefix.MatchString(prefix) {
 		return nil
@@ -349,16 +359,16 @@ func (a *App) remoteTableExists(ctx context.Context, projectRoot string, target 
 }
 
 func (a *App) runRemoteWPWithFilteredWarnings(ctx context.Context, projectRoot string, target RemoteTarget, args ...string) error {
-	return a.runSSHWithFilteredWarnings(ctx, projectRoot, target, remoteWPCommand(target, args...))
+	return a.runSSHWithFilteredWarnings(ctx, projectRoot, target, a.remoteWPCommand(target, args...))
 }
 
 func (a *App) runRemoteWPSilent(ctx context.Context, projectRoot string, target RemoteTarget, args ...string) error {
-	return a.runSSHSilent(ctx, projectRoot, target, remoteWPCommand(target, args...))
+	return a.runSSHSilent(ctx, projectRoot, target, a.remoteWPCommand(target, args...))
 }
 
 // remoteWPOutput captures WP-CLI output from the push target and suppresses failures.
 func (a *App) remoteWPOutput(ctx context.Context, projectRoot string, target RemoteTarget, args ...string) string {
-	output, err := a.outputSSH(ctx, projectRoot, target, remoteWPCommand(target, args...))
+	output, err := a.outputSSH(ctx, projectRoot, target, a.remoteWPCommand(target, args...))
 	if err != nil {
 		return ""
 	}
@@ -366,7 +376,7 @@ func (a *App) remoteWPOutput(ctx context.Context, projectRoot string, target Rem
 }
 
 func (a *App) remoteWPOutputSilent(ctx context.Context, projectRoot string, target RemoteTarget, args ...string) string {
-	output, err := a.outputSSHSilent(ctx, projectRoot, target, remoteWPCommand(target, args...))
+	output, err := a.outputSSHSilent(ctx, projectRoot, target, a.remoteWPCommand(target, args...))
 	if err != nil {
 		return ""
 	}
@@ -375,16 +385,16 @@ func (a *App) remoteWPOutputSilent(ctx context.Context, projectRoot string, targ
 
 // remoteWPCommand constructs the remote shell command needed to run WP-CLI over SSH
 // without loading site plugins and themes.
-func remoteWPCommand(target RemoteTarget, args ...string) string {
-	return remoteWPCommandWithFlags(target, wpSkipExtensionFlags, args...)
+func (a *App) remoteWPCommand(target RemoteTarget, args ...string) string {
+	return a.remoteWPCommandWithFlags(target, wpSkipExtensionFlags, args...)
 }
 
 // remoteWPCommandWithFlags constructs the remote WP-CLI shell command with explicit global flags.
-func remoteWPCommandWithFlags(target RemoteTarget, flags []string, args ...string) string {
+func (a *App) remoteWPCommandWithFlags(target RemoteTarget, flags []string, args ...string) string {
 	parts := []string{
 		"set -eu;",
 		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)) + ";",
-		remoteWPCLIPrelude(target),
+		a.remoteWPCLIPrelude(target),
 		"wp_ssh_wp",
 		shellQuote("--allow-root"),
 	}

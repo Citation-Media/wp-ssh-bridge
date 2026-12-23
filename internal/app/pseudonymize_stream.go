@@ -78,7 +78,7 @@ func (a *App) streamPseudonymizedDump(ctx context.Context, projectRoot string, t
 		fmt.Sprintf("cleanup() { %s; };", mariaDBCleanup),
 		"trap cleanup INT TERM HUP EXIT;",
 		"cd " + shellQuote(remoteWP) + ";",
-		remoteWPCLIPrelude(target),
+		a.remoteWPCLIPrelude(target),
 		mariaDBSetup,
 		remoteDumpStreamCommands(wpExport, pseudonymizeDumpOrder(pseudonymizeAdapters()), pseudonymizeSchemaOnlyTables(spec.Tables)),
 		mariaDBCleanup + ";",

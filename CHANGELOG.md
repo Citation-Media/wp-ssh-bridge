@@ -4,6 +4,14 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `push`, `pull`, and `clone` check how WP-CLI starts on a remote host once per run instead of before every remote command, and a push asks once whether the target is a multisite. This saves the most on hosts where PHP starts slowly.
+
+### Fixed
+
+- A direct `push` now keeps the target in maintenance mode until its URLs are replaced. The file sync removed the target's `.maintenance` file, so visitors could reach the site while its database still held the local URLs, and the run ended with `Could not disable remote maintenance mode`.
+
 ## [0.10.0] - 2026-11-05
 
 ### Added

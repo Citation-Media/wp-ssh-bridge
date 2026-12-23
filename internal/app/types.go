@@ -20,8 +20,10 @@ type App struct {
 	WorkDir                    string
 	UI                         *CLIUI
 	remoteMariaDBCompatibility map[string]bool
-	remotePHPFunctions         map[string]remotePHPFunctionOverride
-	sshSessions                *sshSessionPool
+	// remoteWPCLIModes holds how WP-CLI starts on each SSH target, so a run probes it once.
+	remoteWPCLIModes   map[string]string
+	remotePHPFunctions map[string]remotePHPFunctionOverride
+	sshSessions        *sshSessionPool
 	// stdinTerminal overrides the terminal check on Stdin, for tests.
 	stdinTerminal func() bool
 }
