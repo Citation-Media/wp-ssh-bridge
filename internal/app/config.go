@@ -50,6 +50,8 @@ type Config struct {
 	PseudonymizeKeepText    string
 	PseudonymizeRules       []PseudonymizeRule
 	AllowPseudonymizedPush  bool
+	// LocalAdmin is login:password, none, or empty for the runtime's default.
+	LocalAdmin string
 }
 
 // DomainReplacement stores an old-to-new WordPress URL/domain replacement pair.
@@ -224,6 +226,8 @@ func readConfigFile(path string) (Config, error) {
 			cfg.PseudonymizeKeepText = value
 		case "allow_pseudonymized_push":
 			cfg.AllowPseudonymizedPush = parseBool(value)
+		case "local_admin":
+			cfg.LocalAdmin = value
 		default:
 			return cfg, fmt.Errorf("unknown config key %q in %s", key, path)
 		}
@@ -412,6 +416,7 @@ func writeConfigFile(path string, cfg Config, defaults Config) error {
 	writeStringValue(&body, "pseudonymize_keep_text", cfg.PseudonymizeKeepText, defaults.PseudonymizeKeepText)
 	writePseudonymizeRules(&body, cfg.PseudonymizeRules)
 	writeBoolValue(&body, "allow_pseudonymized_push", cfg.AllowPseudonymizedPush, defaults.AllowPseudonymizedPush)
+	writeStringValue(&body, "local_admin", cfg.LocalAdmin, defaults.LocalAdmin)
 
 	return os.WriteFile(path, []byte(body.String()), 0o644)
 }
@@ -502,6 +507,7 @@ func (cfg *Config) applyEnv(env []string) {
 	cfg.PseudonymizeKeepUserIDs = firstNonEmpty(values["WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS"], cfg.PseudonymizeKeepUserIDs)
 	cfg.PseudonymizeKeepFields = firstNonEmpty(values["WP_SSH_PSEUDONYMIZE_KEEP_FIELDS"], cfg.PseudonymizeKeepFields)
 	cfg.PseudonymizeKeepText = firstNonEmpty(values["WP_SSH_PSEUDONYMIZE_KEEP_TEXT"], cfg.PseudonymizeKeepText)
+	cfg.LocalAdmin = firstNonEmpty(values["WP_SSH_LOCAL_ADMIN"], cfg.LocalAdmin)
 
 	if value, ok := values["WP_SSH_SKIP_PSEUDONYMIZE"]; ok {
 		cfg.SkipPseudonymize = parseBool(value)
@@ -617,6 +623,9 @@ func (cfg Config) validatePullRequired() error {
 		if err := cfg.validatePseudonymize(); err != nil {
 			return err
 		}
+		if _, _, err := cfg.localAdminCredentials(); err != nil {
+			return err
+		}
 	}
 	return cfg.pullTarget().validate("pull source", "configure pull_destination (or pull_user and pull_host) and pull_remote_path in wp-ssh.yaml, set WP_SSH_PULL_* env vars, or pass --destination and --remote-path")
 }
@@ -640,6 +649,9 @@ func (cfg Config) validateInitValues() error {
 		return err
 	}
 	if err := cfg.validatePseudonymize(); err != nil {
+		return err
+	}
+	if _, _, err := cfg.localAdminCredentials(); err != nil {
 		return err
 	}
 	if err := cfg.pullTarget().validateValues("pull source"); err != nil {
@@ -801,6 +813,7 @@ func (cfg Config) envArgs() string {
 	add("WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS", cfg.PseudonymizeKeepUserIDs)
 	add("WP_SSH_PSEUDONYMIZE_KEEP_FIELDS", cfg.PseudonymizeKeepFields)
 	add("WP_SSH_PSEUDONYMIZE_KEEP_TEXT", cfg.PseudonymizeKeepText)
+	add("WP_SSH_LOCAL_ADMIN", cfg.LocalAdmin)
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_PULL_CLONE_IMAGES=%t", cfg.CloneImages))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_PULL_SKIP_SEARCH_REPLACE=%t", cfg.SkipSearchReplace))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_PUSH_SKIP_SEARCH_REPLACE=%t", cfg.SkipSearchReplace))
@@ -905,6 +918,9 @@ func mergeConfig(base Config, overlay Config) Config {
 	}
 	if overlay.PseudonymizeKeepText != "" {
 		base.PseudonymizeKeepText = overlay.PseudonymizeKeepText
+	}
+	if overlay.LocalAdmin != "" {
+		base.LocalAdmin = overlay.LocalAdmin
 	}
 	if len(overlay.PseudonymizeRules) > 0 {
 		base.PseudonymizeRules = overlay.PseudonymizeRules

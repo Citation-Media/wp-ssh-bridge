@@ -134,13 +134,31 @@ Legally this is pseudonymization, not anonymization: user IDs, order dates, and 
 
 ## Log in after a pull
 
-All passwords are replaced and logins are renamed, so nobody can sign in with production credentials. Set a password for the account you need:
+All passwords are replaced and logins are renamed, so nobody can sign in with production credentials. In DDEV and wp-env, the pull therefore creates a local administrator, with the login `admin` and the password `admin`. On multisite it is a super admin.
+
+Choose another account, or switch it off:
+
+```yaml title=".ddev/wp-ssh.yaml or .wp-ssh.yaml"
+local_admin: "dev:local-password"   # or "none"
+```
+
+In standalone mode, no account is created unless you set `local_admin`, because the directory may be the web root of a server others can reach. Set it there only when the site runs on your own machine.
+
+- Only a pseudonymized pull creates the account. A pull of real data keeps its own logins, and a [clone](/docs/commands/clone) may become the live site.
+- An existing account with the same login stays as it is, such as one you kept with `pseudonymize_keep_user_ids`.
+- When you push a pseudonymized copy with `--allow-pseudonymized-push`, the account arrives without a working password, so `admin` / `admin` never opens the target.
+
+:::warning[Sharing the local site]
+Anyone who can reach the site can sign in with `admin` / `admin`, for example through `ddev share`. Set your own password with `local_admin` before you share it.
+:::
+
+To sign in as a pseudonymized user instead, set a password for it. User 1 has the login `user-1`:
 
 ```bash
 wp user update 1 --user_pass=local-password
 ```
 
-The login is then `user-1`. To keep your own account as it is, list its user ID:
+To keep your own account as it is, list its user ID:
 
 ```yaml title=".wp-ssh.yaml"
 pseudonymize_keep_user_ids: "1,7"
@@ -183,6 +201,7 @@ pseudonymize_rules:
 | | `pseudonymize_keep_fields` | `WP_SSH_PSEUDONYMIZE_KEEP_FIELDS` | Comma-separated `table.column` or `table.meta_key` to [protect](#what-stays-on-purpose). |
 | | `pseudonymize_keep_text` | `WP_SSH_PSEUDONYMIZE_KEEP_TEXT` | Comma-separated values to leave alone, such as a brand or a hotline. |
 | | `pseudonymize_rules` | | Rules for your own tables, as above. |
+| `--local-admin` | `local_admin` | `WP_SSH_LOCAL_ADMIN` | The [local administrator](#log-in-after-a-pull) as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. |
 | `--allow-pseudonymized-push` | `allow_pseudonymized_push` | `WP_SSH_ALLOW_PSEUDONYMIZED_PUSH` | Let a push overwrite the target with pseudonyms. |
 
 ## Pushing a pseudonymized copy
@@ -197,7 +216,7 @@ The pull leaves a `wp_ssh_bridge_pseudonymized` option in the local database for
 
 ## Verify
 
-Search the local database for a customer's address you know from production. It should find nothing. The user list should show only pseudonyms and the accounts you kept:
+Search the local database for a customer's address you know from production. It should find nothing. The user list should show only pseudonyms, the local administrator, and the accounts you kept:
 
 ```bash
 wp db search 'someone@their-real-domain.example' --all-tables-with-prefix
@@ -218,6 +237,7 @@ wp user list --fields=ID,user_login,user_email
 | `Pseudonymization rules name columns these tables do not have` | A typo in `pseudonymize_rules`, or a plugin renamed a column. Nothing was replaced in that column. | Fix the rule, or report the plugin version. |
 | `could not check whether the local database holds pseudonyms` | The push could not read the local database. | Fix the local database, or pass `--allow-pseudonymized-push` when the target's data may be overwritten. |
 | `Personal data was replaced in tables no pseudonymization rule covers` | A plugin table holds personal data, and may hold more that the checks cannot recognize. | Add a [project rule](#project-rules). |
+| `the local administrator could not be set up` | WP-CLI could not create the account, as the lines above the message show, for example because the site has no `administrator` role. The pull itself is complete. | Fix what it reports and pull again, or run `wp user create` yourself. |
 | A plugin misbehaves because a value is empty or a placeholder | A value that merely looks personal was replaced. | Add it to [`pseudonymize_keep_fields`](#what-stays-on-purpose), and report the key so it can become a default. |
 | A product text shows `User 12` where a brand belongs | Someone's name equals the phrase. | Add the phrase to `pseudonymize_keep_text`. |
 | `pulling real personal data needs a person to confirm it in a terminal` | Pseudonymization is switched off, but the pull has no terminal, as in a script, an agent, or `ddev pull`. | Run `wp-ssh-bridge pull` yourself in a terminal, or remove `--skip-pseudonymize`, `skip_pseudonymize`, and `WP_SSH_SKIP_PSEUDONYMIZE`. |

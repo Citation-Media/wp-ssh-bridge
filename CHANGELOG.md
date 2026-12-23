@@ -4,6 +4,10 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Log in right after a pseudonymized pull. In DDEV and wp-env, a pull now creates a local administrator with the login `admin` and the password `admin`, because no production login works in a pseudonymized copy; on multisite it is a super admin. Choose another account with `local_admin: "login:password"`, `--local-admin`, or `WP_SSH_LOCAL_ADMIN`, or switch it off with `none`. Standalone mode creates one only when you set it, since the directory may belong to a reachable server. A clone and a pull of real data never create it, and a push locks its password. See [Log in after a pull](https://wp-ssh-bridge.citation.media/docs/pseudonymization#log-in-after-a-pull).
+
 ## [0.10.0] - 2026-11-05
 
 ### Added

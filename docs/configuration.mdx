@@ -58,6 +58,7 @@ skip_search_replace: false
 skip_cache_rebuild: false                      # page builder CSS after pull, clone, push
 db_reset: "installation"                       # optional: database, installation, or none
 skip_pseudonymize: false                       # true pulls real personal data, after a typed confirmation
+local_admin: "admin:admin"                     # optional: login after a pseudonymized pull, or none
 pseudonymize_keep_user_ids: "1"                # optional: accounts to leave untouched
 pseudonymize_keep_fields: "catalog.code"       # optional: columns and meta keys to protect
 pseudonymize_keep_text: "Paul Smith"           # optional: values to leave alone in free text
@@ -148,6 +149,7 @@ See [Pseudonymization](/docs/pseudonymization) for what these do.
 | --- | --- | --- |
 | `skip_pseudonymize` | `WP_SSH_SKIP_PSEUDONYMIZE` | Pull real personal data, after a person types `real data` at a terminal. |
 | `pseudonymize_email_domain` | `WP_SSH_PSEUDONYMIZE_EMAIL_DOMAIN` | Domain of the pseudonymous addresses. Defaults to `example.invalid`. |
+| `local_admin` | `WP_SSH_LOCAL_ADMIN` | Administrator a pseudonymized pull creates, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull). |
 | `pseudonymize_keep_user_ids` | `WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS` | Comma-separated user IDs to leave untouched. |
 | `pseudonymize_keep_fields` | `WP_SSH_PSEUDONYMIZE_KEEP_FIELDS` | Comma-separated `table.column` or `table.meta_key` that only the email scan may touch, for [what the site needs as it is](/docs/pseudonymization#what-stays-on-purpose). |
 | `pseudonymize_keep_text` | `WP_SSH_PSEUDONYMIZE_KEEP_TEXT` | Comma-separated values to leave alone, such as a brand or a hotline. Email addresses are not allowed. |
@@ -421,6 +423,7 @@ wp-ssh-bridge plugins remove
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the database transfer. Also `skip_cache_rebuild` and `WP_SSH_SKIP_CACHE_REBUILD`. |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Pull and clone. Also `db_reset` and `WP_SSH_DB_RESET`. |
 | `--skip-pseudonymize` | Pull only. Transfer real personal data instead of pseudonyms, after a person types `real data` at a terminal. |
+| `--local-admin` | Pull only. Administrator to create in a pseudonymized copy, as `login:password`, or `none`. Also `local_admin` and `WP_SSH_LOCAL_ADMIN`. |
 | `--allow-pseudonymized-push` | Push only. Overwrite the target although the local database holds pseudonyms. |
 | `--force-scp` | Use tar over SSH even when rsync is available. |
 

@@ -58,8 +58,8 @@ func (adapter standaloneAdapter) PreparePush(app *App, cfg Config, opts configOp
 
 // persistPromptedConfig saves what the user confirmed at the prompts, so the next run
 // does not ask again. A --silent run prompted nothing, so it keeps flag and environment
-// values one-shot, and the clone database password never moves from the environment or
-// a flag into the config file, which is meant to be committed. Nor do the two settings that
+// values one-shot, and the clone database password and the local administrator never move
+// from the environment or a flag into the config file, which is meant to be committed. Nor do the two settings that
 // lift a pseudonymization safeguard: a clone sets one by itself, and using one once must not
 // lift it for good. Those only change by editing the file.
 func persistPromptedConfig(runtime runtimeContext, opts configOptions, cfg Config) error {
@@ -71,6 +71,7 @@ func persistPromptedConfig(runtime runtimeContext, opts configOptions, cfg Confi
 		return err
 	}
 	cfg.CloneDBPassword = saved.CloneDBPassword
+	cfg.LocalAdmin = saved.LocalAdmin
 	cfg.SkipPseudonymize = saved.SkipPseudonymize
 	cfg.AllowPseudonymizedPush = saved.AllowPseudonymizedPush
 	return writeConfigForRuntime(runtime, opts.ConfigFile, cfg)
