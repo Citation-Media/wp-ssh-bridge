@@ -233,6 +233,7 @@ scenario_pull() {
     expect_table workstation unrelated_local
 
     expect_eq "home in the database is the local URL" "$(option workstation abc_ home)" https://workstation.wpsb.test
+    expect_output "WordPress URLs replaced in the database export"
     expect_eq "no source URL left in options and posts" "$(url_rows workstation abc_ source.wpsb.test)" 0
     expect_eq "users arrive pseudonymized" "$(sql workstation "SELECT user_email FROM abc_users WHERE ID = 1")" user-1@example.invalid
 
@@ -678,6 +679,8 @@ scenario_pseudonymize_multisite() {
     pull_workstation --skip-files --db-reset none || status=$?
     expect_ok "pull succeeds" "$status"
     expect_no_leaks workstation
+    expect_eq "network domains are local" "$(sql workstation "SELECT COUNT(*) FROM abc_blogs WHERE domain LIKE '%source.wpsb.test%'")" 0
+    expect_eq "no source URL left on the subsite" "$(url_rows workstation abc_2_ source.wpsb.test)" 0
     local id
     id=$(sql source "SELECT ID FROM abc_users WHERE user_login = 'canarynetwork'")
     expect_eq "super admins follow the renamed logins" \

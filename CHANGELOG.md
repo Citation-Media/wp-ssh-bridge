@@ -13,6 +13,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
 - `push`, `pull`, and `clone` check how WP-CLI starts on a remote host once per run instead of before every remote command, and a push asks once whether the target is a multisite. This saves the most on hosts where PHP starts slowly.
+- A direct `pull` and a `clone` now replace the site URLs in the database export before the import. WP-CLI's search-replace wrote every changed row back on its own, which took most of a pull: a clone with 15,000 posts and 300,000 meta rows went from 46 to 13 seconds. Unique columns still go through WP-CLI after the import, and so does the whole database when the export cannot be read. A native `ddev pull` and a push work as before.
+- In both, each URL is replaced once, so a local host that contains the production host, as in `example.com.ddev.site`, needs no domain mapping to come out right. URLs inside serialized objects of plugin classes change too.
 
 ### Fixed
 
