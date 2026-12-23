@@ -6,10 +6,12 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ### Added
 
+- Log in right after a pseudonymized pull. In DDEV and wp-env, a pull now creates a local administrator with the login `admin` and the password `admin`, because no production login works in a pseudonymized copy; on multisite it is a super admin. Choose another account with `local_admin: "login:password"`, `--local-admin`, or `WP_SSH_LOCAL_ADMIN`, or switch it off with `none`. Standalone mode creates one only when you set it, since the directory may belong to a reachable server. A clone and a pull of real data never create it, and a push locks its password. See [Log in after a pull](https://wp-ssh-bridge.citation.media/docs/pseudonymization#log-in-after-a-pull).
 - Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
 
 ### Changed
 
+- Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
 - `push`, `pull`, and `clone` check how WP-CLI starts on a remote host once per run instead of before every remote command, and a push asks once whether the target is a multisite. This saves the most on hosts where PHP starts slowly.
 - A direct `pull` and a `clone` now replace the site URLs in the database export before the import. WP-CLI's search-replace wrote every changed row back on its own, which took most of a pull: a clone with 15,000 posts and 300,000 meta rows went from 46 to 13 seconds. Unique columns still go through WP-CLI after the import, and so does the whole database when the export cannot be read. A native `ddev pull` and a push work as before.
 - In both, each URL is replaced once, so a local host that contains the production host, as in `example.com.ddev.site`, needs no domain mapping to come out right. URLs inside serialized objects of plugin classes change too.

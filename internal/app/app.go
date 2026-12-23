@@ -106,6 +106,8 @@ Common flags:
   --skip-cache-rebuild       Skip rebuilding page builder CSS after the database transfer
   --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
   --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
+  --local-admin string       Pull only; administrator to create in a pseudonymized copy: login:password or none
+                             (default: admin:admin in DDEV and wp-env, none in standalone mode)
   --allow-pseudonymized-push Push only; overwrite the target although the local database holds pseudonyms
   --silent                   Do not prompt; use saved config, environment, and flags
   --integration string       Pin the runtime: ddev, wp-env, or standalone
@@ -249,6 +251,9 @@ func (a *App) commandClone(args []string) error {
 	if opts.AllowPseudonymized {
 		return errors.New("--allow-pseudonymized-push only applies to push")
 	}
+	if opts.LocalAdmin != "" {
+		return errors.New("--local-admin only applies to pull; a clone keeps the logins of the source")
+	}
 	opts.Clone = true
 
 	runtime, err := a.resolveRuntime(opts.ProjectRoot, opts.Integration, opts.ConfigFile)
@@ -323,6 +328,9 @@ func (a *App) commandPush(args []string) error {
 	}
 	if opts.SkipPseudonymize {
 		return errors.New("--skip-pseudonymize only applies to pull")
+	}
+	if opts.LocalAdmin != "" {
+		return errors.New("--local-admin only applies to pull")
 	}
 	if opts.DBReset != "" {
 		return errors.New("--db-reset only applies to pull and clone; a push replaces only the tables it uploads")
@@ -495,6 +503,7 @@ func (a *App) commandProviderRuntime(name string, args []string) error {
 		if err := a.postPull(ctx, adapter, cfg, false); err != nil {
 			return err
 		}
+		a.createLocalAdmin(ctx, runtime.Root, cfg, adapter.Mode())
 		a.rebuildLocalPageBuilderCaches(ctx, runtime.Root, cfg)
 		return nil
 	case "db-push":
@@ -916,6 +925,9 @@ func (a *App) runPullPipeline(ctx context.Context, adapter runtimeAdapter, cfg C
 		return err
 	}
 	if shouldImportDB {
+		if !opts.Clone {
+			a.createLocalAdmin(ctx, root, cfg, adapter.Mode())
+		}
 		a.rebuildLocalPageBuilderCaches(ctx, root, cfg)
 	}
 	return nil
@@ -1012,6 +1024,7 @@ type configOptions struct {
 	SkipCacheRebuild    bool
 	SkipPseudonymize    bool
 	AllowPseudonymized  bool
+	LocalAdmin          string
 	DBReset             string
 	CloneDBHost         string
 	CloneDBName         string
@@ -1060,6 +1073,7 @@ func parseConfigCommand(name string, args []string, stderr io.Writer) (configOpt
 	fs.BoolVar(&opts.SkipCacheRebuild, "skip-cache-rebuild", false, "skip rebuilding page builder CSS after the database transfer")
 	fs.BoolVar(&opts.SkipPseudonymize, "skip-pseudonymize", false, "pull only; transfer real personal data, after a typed confirmation in a terminal")
 	fs.BoolVar(&opts.AllowPseudonymized, "allow-pseudonymized-push", false, "push only; overwrite the target although the local database holds pseudonyms")
+	fs.StringVar(&opts.LocalAdmin, "local-admin", "", "pull only; administrator to create in a pseudonymized copy as login:password, or none")
 	fs.StringVar(&opts.DBReset, "db-reset", "", "tables to remove after the import when the dump does not contain them: database, installation, or none")
 	if name == "clone" {
 		fs.StringVar(&opts.CloneDBHost, "db-host", "", "clone target DB host")
@@ -1222,6 +1236,9 @@ func (opts configOptions) apply(cfg Config) Config {
 	}
 	if opts.AllowPseudonymized {
 		cfg.AllowPseudonymizedPush = true
+	}
+	if opts.LocalAdmin != "" {
+		cfg.LocalAdmin = opts.LocalAdmin
 	}
 	if opts.SkipCacheRebuild {
 		cfg.SkipCacheRebuild = true
