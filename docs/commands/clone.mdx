@@ -205,7 +205,26 @@ With `--clean-target`, the previous site is replaced, so maintenance mode is ski
 
 ## Page builder CSS
 
-After the import, the clone rebuilds the generated CSS of Elementor, Bricks, and Beaver Builder at the target with their WP-CLI commands, so it matches the target URL. Builders that are not installed are skipped. A failure is reported as a warning and does not fail the clone; rerun the command it names, such as `wp elementor flush-css`, at the target to see the full error. Skip the step with `--skip-cache-rebuild`.
+Page builders write their CSS to files or the database, and it still points at the old URL after a copy. So after the import, the clone rebuilds or clears it at the target. A pull and a push do the same.
+
+| Builder | What runs |
+| --- | --- |
+| Elementor | `wp elementor flush-css` |
+| Bricks | `wp bricks regenerate_assets` |
+| Beaver Builder | `wp beaver clearcache` |
+| Breakdance | `wp breakdance clear_cache` |
+| Oxygen 6 | `wp oxygen clear_cache` |
+| Spectra | `wp spectra regenerate-css` |
+| Automatic.css 4 | `wp acss css regenerate` |
+| Divi | Empties `wp-content/et-cache/`. Divi writes the files again on the next visit. |
+
+Builders that are not installed are skipped, and so are versions without the command, such as Automatic.css 3 and Oxygen Classic. For those, regenerate the CSS in the plugin's settings.
+
+On multisite, Elementor and Beaver Builder run with `--network` and Divi's folder covers all sites. The other commands reach the main site only; run them with `--url=<site>` for each further site.
+
+A failure is reported as a warning and does not fail the clone; rerun the command from the table at the target to see the full error. Skip the step with `--skip-cache-rebuild`.
+
+Page caches such as WP Rocket or LiteSpeed Cache are not purged. Their settings can hold the production site's CDN credentials, so a purge on the copy could empty the live site's cache. The file sync leaves out `wp-content/cache/` instead.
 
 ## Migrating a site
 
