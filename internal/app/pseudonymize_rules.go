@@ -1095,7 +1095,7 @@ func (w *filterWorker) applyStrategy(strategy string, value []byte, identity per
 	case strategyToken:
 		return []byte(registry.token(string(value))), nil
 	case strategyPassword:
-		return []byte("!pseudonymized"), nil
+		return []byte(lockedPassword), nil
 	case strategyLogins:
 		return w.renameLogins(value)
 	case strategyBlank:

@@ -131,6 +131,9 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
   <Step title="Plugin cleanup">
     Plugins on the block list that are actually installed are deactivated and deleted through WP-CLI. Skipped in wp-env projects with mounts, where those directories are your own working tree.
   </Step>
+  <Step title="Local administrator">
+    A pseudonymized pull leaves no production login that works, so in DDEV and wp-env the CLI creates an administrator with the login `admin` and the password `admin`. `local_admin` sets another account, `none` switches it off, and standalone mode creates one only when it is set. A failure is reported as a warning and does not fail the pull. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull).
+  </Step>
   <Step title="Page builder CSS">
     Page builders store generated CSS that still points at the old URLs after an import. The CLI rebuilds or clears it for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
 
@@ -187,6 +190,7 @@ In DDEV mode, the file sync leaves `wp-config.php` out. The CLI reads the source
 | `--skip-maintenance-mode` | Do not enable WordPress maintenance mode during the import. |
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the import. |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Defaults to `database` in DDEV and wp-env and `installation` in standalone mode. |
+| `--local-admin` | Administrator to create in the pseudonymized copy, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. |
 | `--skip-pseudonymize` | Transfer real personal data instead of [pseudonyms](/docs/pseudonymization), after a person types `real data` at a terminal. `--yes` and `--silent` do not answer this, and without a terminal the pull stops. |
 | `--force-scp` | Use the tar-over-SSH transport even when rsync is available. |
 | `--destination`, `--remote-path`, `--remote-tmp-dir` | Override the source for this run. `--destination` takes `user@host[:port]`, an `ssh://` URL, or a `~/.ssh/config` alias. |
