@@ -402,21 +402,29 @@ type serializedWalker struct {
 	out    []byte
 	copied int
 	depth  int
+	// rewrite, when set, replaces the scan: it gets every string value and nothing else, so
+	// keys and numbers stay as they are.
+	rewrite func([]byte) []byte
 }
 
 func (v *valueScanner) scanSerialized(value []byte, depth int) ([]byte, error) {
 	walker := serializedWalker{v: v, data: value, depth: depth}
-	if err := walker.value(piiNone, 0); err != nil {
+	return walker.run()
+}
+
+// run walks the whole value and returns it with every change applied.
+func (w *serializedWalker) run() ([]byte, error) {
+	if err := w.value(piiNone, 0); err != nil {
 		return nil, err
 	}
 	// A trailing newline is common enough in hand-edited values and harmless to PHP.
-	if len(bytes.TrimRight(value[walker.pos:], " \t\r\n")) != 0 {
+	if len(bytes.TrimRight(w.data[w.pos:], " \t\r\n")) != 0 {
 		return nil, errNotSerialized
 	}
-	if walker.out == nil {
-		return value, nil
+	if w.out == nil {
+		return w.data, nil
 	}
-	return append(walker.out, value[walker.copied:]...), nil
+	return append(w.out, w.data[w.copied:]...), nil
 }
 
 func (w *serializedWalker) replace(start int, end int, rendered []byte) {
@@ -526,6 +534,9 @@ func (w *serializedWalker) key(parent piiClass) (piiClass, error) {
 	case 's':
 		class := piiNone
 		err := w.stringToken(func(key []byte) []byte {
+			if w.rewrite != nil {
+				return key
+			}
 			class = w.v.childClass(parent, key)
 			return w.v.scanKey(key)
 		})
@@ -559,6 +570,9 @@ func (w *serializedWalker) value(class piiClass, nesting int) error {
 	switch w.data[w.pos] {
 	case 's':
 		return w.stringToken(func(body []byte) []byte {
+			if w.rewrite != nil {
+				return w.rewrite(body)
+			}
 			if class == piiNone {
 				return w.v.scanValue(body, w.depth+1)
 			}
@@ -637,7 +651,12 @@ func (w *serializedWalker) customObject(tokenStart int) error {
 		return err
 	}
 	payload := w.data[start : start+length]
-	changed := w.v.scanner.scan(payload)
+	var changed []byte
+	if w.rewrite != nil {
+		changed = w.rewrite(payload)
+	} else {
+		changed = w.v.scanner.scan(payload)
+	}
 	if bytes.Equal(changed, payload) {
 		return nil
 	}

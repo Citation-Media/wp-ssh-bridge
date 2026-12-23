@@ -806,11 +806,14 @@ func (f *pseudonymizeFilter) layoutFor(table *compiledTable, head []byte) (*tabl
 	return layout, nil
 }
 
+// pseudonymizedMarkerRow follows the table name in the marker statement, up to the date.
+const pseudonymizedMarkerRow = " (`option_name`, `option_value`, `autoload`) VALUES ('" + pseudonymizedOption + "', '"
+
 // marker tells later commands that this database holds pseudonyms. A push reads it and
 // stops rather than overwriting real customers.
 func (f *pseudonymizeFilter) marker() []byte {
 	table := "`" + f.prefix + "options`"
 	date := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	return []byte("INSERT INTO " + table + " (`option_name`, `option_value`, `autoload`) VALUES ('" + pseudonymizedOption + "', '" + date + "', 'no') " +
+	return []byte("INSERT INTO " + table + pseudonymizedMarkerRow + date + "', 'no') " +
 		"ON DUPLICATE KEY UPDATE `option_value` = VALUES(`option_value`);\n")
 }

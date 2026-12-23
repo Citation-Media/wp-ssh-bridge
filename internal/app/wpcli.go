@@ -125,7 +125,7 @@ func fileExists(path string) bool {
 // ensureRemoteWPCLI verifies the remote WP-CLI command and installs a managed fallback phar when needed.
 func (a *App) ensureRemoteWPCLI(ctx context.Context, projectRoot string, target RemoteTarget, label string) error {
 	err := a.runStep("Checking "+label+" WP-CLI compatibility", sentenceCase(label)+" WP-CLI compatibility verified", func() error {
-		return a.runSSHQuietSuccess(ctx, projectRoot, target, remoteWPCLIEnsureCommand(target))
+		return a.detectRemoteWPCLI(ctx, projectRoot, target)
 	})
 	if err != nil {
 		return fmt.Errorf("fatal: %s WP-CLI is not available or cannot run: %w", label, err)
@@ -133,16 +133,59 @@ func (a *App) ensureRemoteWPCLI(ctx context.Context, projectRoot string, target 
 	return nil
 }
 
+// remoteWPCLIModeMarker tags how WP-CLI starts in output that may also carry login and
+// download messages.
+const remoteWPCLIModeMarker = "wp-ssh-wp-cli-mode="
+
+// detectRemoteWPCLI finds or installs WP-CLI on the target and remembers how it starts,
+// so later commands of this process skip the probe.
+func (a *App) detectRemoteWPCLI(ctx context.Context, projectRoot string, target RemoteTarget) error {
+	output, err := a.outputSSHWithFilteredWarnings(ctx, projectRoot, target, remoteWPCLIEnsureCommand(target))
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(output, "\n") {
+		mode, ok := strings.CutPrefix(strings.TrimSpace(line), remoteWPCLIModeMarker)
+		if ok && (mode == "wp" || mode == "phar" || mode == "php") {
+			if a.remoteWPCLIModes == nil {
+				a.remoteWPCLIModes = map[string]string{}
+			}
+			a.remoteWPCLIModes[remoteTargetKey(target)] = mode
+		}
+	}
+	return nil
+}
+
+// remoteWPCLIPrelude defines wp_ssh_wp for a remote command. It probes the target only
+// while this process does not know yet how WP-CLI starts there.
+func (a *App) remoteWPCLIPrelude(target RemoteTarget) string {
+	mode := a.remoteWPCLIModes[remoteTargetKey(target)]
+	if mode == "" {
+		return remoteWPCLIProbePrelude(target)
+	}
+	return strings.Join([]string{
+		"WP_SSH_WP_CLI_PHAR=" + shellQuote(remoteWPCLIPharPath(target)) + ";",
+		"WP_SSH_WP_CLI_MODE=" + shellQuote(mode) + ";",
+		remoteWPCLIFunction,
+	}, " ")
+}
+
+// remoteWPCLIFunction runs WP-CLI the way $WP_SSH_WP_CLI_MODE says.
+const remoteWPCLIFunction = `wp_ssh_wp() { if [ "$WP_SSH_WP_CLI_MODE" = 'wp' ]; then wp "$@"; elif [ "$WP_SSH_WP_CLI_MODE" = 'phar' ]; then "$WP_SSH_WP_CLI_PHAR" "$@"; else php "$WP_SSH_WP_CLI_PHAR" "$@"; fi; };`
+
 func remoteWPCLIEnsureCommand(target RemoteTarget) string {
 	return strings.Join([]string{
 		"set -eu;",
 		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)) + ";",
-		remoteWPCLIPrelude(target),
+		remoteWPCLIProbePrelude(target),
 		"wp_ssh_wp --allow-root cli version >/dev/null;",
+		`printf '\n` + remoteWPCLIModeMarker + `%s\n' "$WP_SSH_WP_CLI_MODE"`,
 	}, " ")
 }
 
-func remoteWPCLIPrelude(target RemoteTarget) string {
+// remoteWPCLIProbePrelude finds a working WP-CLI, downloads one when there is none, and
+// defines wp_ssh_wp.
+func remoteWPCLIProbePrelude(target RemoteTarget) string {
 	phar := remoteWPCLIPharPath(target)
 	return strings.Join([]string{
 		"WP_SSH_WP_CLI_PHAR=" + shellQuote(phar) + ";",
@@ -176,12 +219,7 @@ func remoteWPCLIPrelude(target RemoteTarget) string {
 		"exit 1;",
 		"fi;",
 		"fi;",
-		"wp_ssh_wp() {",
-		"if [ \"$WP_SSH_WP_CLI_MODE\" = 'wp' ]; then wp \"$@\";",
-		"elif [ \"$WP_SSH_WP_CLI_MODE\" = 'phar' ]; then \"$WP_SSH_WP_CLI_PHAR\" \"$@\";",
-		"else php \"$WP_SSH_WP_CLI_PHAR\" \"$@\";",
-		"fi;",
-		"};",
+		remoteWPCLIFunction,
 	}, " ")
 }
 

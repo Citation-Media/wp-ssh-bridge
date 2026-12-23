@@ -18,6 +18,7 @@ func TestBuildPushRsyncExcludes(t *testing.T) {
 		".git/",
 		".ddev/",
 		".wp-ssh/",
+		".maintenance",
 		"wp-config.php",
 		"wp-config-ddev.php",
 	} {
@@ -182,7 +183,7 @@ exit 0
 func TestRemoteWPCommandQuotesArguments(t *testing.T) {
 	t.Parallel()
 	target := RemoteTarget{RemotePath: "/home/site/public html", RemoteTmpDir: "/var/tmp"}
-	command := remoteWPCommand(target, "search-replace", "https://local.test", "https://example.com")
+	command := newApp(strings.NewReader(""), io.Discard, io.Discard).remoteWPCommand(target, "search-replace", "https://local.test", "https://example.com")
 	for _, want := range []string{
 		"cd '/home/site/public html';",
 		"WP_SSH_WP_CLI_PHAR='/var/tmp/wp-ssh-bridge-wp-cli.phar';",

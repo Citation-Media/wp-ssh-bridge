@@ -91,7 +91,7 @@ func (a *App) createPlaceholders(ctx context.Context, root string, cfg Config) {
 // readSourceImages runs the embedded script at the source, without its plugins and themes.
 func (a *App) readSourceImages(ctx context.Context, root string, target RemoteTarget) (sourceImages, error) {
 	code := "$private = array(" + phpStringList(privateUploadDirectories) + ");\n" + strings.TrimPrefix(sourceImagesScript, "<?php\n")
-	output, err := a.outputSSH(ctx, root, target, remoteWPCommandWithFlags(target, []string{"--skip-plugins", "--skip-themes"}, "eval", code))
+	output, err := a.outputSSH(ctx, root, target, a.remoteWPCommand(target, "eval", code))
 	if err != nil {
 		return sourceImages{}, err
 	}

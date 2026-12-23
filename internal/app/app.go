@@ -921,6 +921,9 @@ func (a *App) runPullPipeline(ctx context.Context, adapter runtimeAdapter, cfg C
 		if err := a.applyTablePlan(ctx, root, cfg, plan); err != nil {
 			return err
 		}
+		if a.dumpURLs != nil {
+			a.dumpURLs.renameLeftovers(plan.renames)
+		}
 	} else {
 		cfg.SkipSearchReplace = true
 		// Nothing was imported, so a prefix recorded by this run must not repoint the

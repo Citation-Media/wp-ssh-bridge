@@ -63,7 +63,7 @@ func (a *App) detectRemotePHPFunctionCompatibility(ctx context.Context, projectR
 	failed := func(err error) (remotePHPFunctionOverride, error) {
 		return remotePHPFunctionOverride{}, fmt.Errorf("fatal: %s PHP function check failed, so the CLI cannot confirm that PHP allows %s, which WP-CLI needs for wp db export: %w", label, strings.Join(wpCLIDatabaseExportFunctions, ", "), err)
 	}
-	output, err := a.outputSSH(ctx, projectRoot, target, remotePHPRuntimeCommand(target))
+	output, err := a.outputSSH(ctx, projectRoot, target, a.remotePHPRuntimeCommand(target))
 	if err != nil {
 		return failed(err)
 	}
@@ -99,11 +99,11 @@ func (a *App) detectRemotePHPFunctionCompatibility(ctx context.Context, projectR
 // remotePHPRuntimeCommand reports how WP-CLI starts PHP. WP-CLI's own cli info report
 // is preferred; the #! line of the WP-CLI entry script covers hosts where cli info
 // fails, for example because PHP disables proc_open(), which cli info also uses.
-func remotePHPRuntimeCommand(target RemoteTarget) string {
+func (a *App) remotePHPRuntimeCommand(target RemoteTarget) string {
 	return strings.Join([]string{
 		"set -eu;",
 		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)) + ";",
-		remoteWPCLIPrelude(target),
+		a.remoteWPCLIPrelude(target),
 		`if [ "$WP_SSH_WP_CLI_MODE" = 'wp' ]; then WP_SSH_WP_CLI_ENTRY=$(command -v wp); else WP_SSH_WP_CLI_ENTRY=$WP_SSH_WP_CLI_PHAR; fi;`,
 		`printf 'php_path=%s\nwp_cli_entry=%s\nwp_cli_first_line=%s\n' "$(command -v php 2>/dev/null || true)" "$WP_SSH_WP_CLI_ENTRY" "$(head -n 1 "$WP_SSH_WP_CLI_ENTRY" 2>/dev/null || true)";`,
 		`if WP_SSH_WP_CLI_INFO=$(wp_ssh_wp --allow-root cli info --format=json 2>/dev/null); then printf '%s\n' "$WP_SSH_WP_CLI_INFO"; else printf 'wp_cli_info_status=%s\n' "$?"; fi`,

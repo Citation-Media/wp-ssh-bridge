@@ -55,7 +55,7 @@ func (a *App) rebuildRemotePageBuilderCaches(ctx context.Context, projectRoot st
 	}
 	target := cfg.pushTarget()
 	a.rebuildPageBuilderCaches("remote", a.remoteIsMultisite(ctx, projectRoot, target), func(args ...string) error {
-		_, err := a.outputSSH(ctx, projectRoot, target, remoteWPCommandWithFlags(target, nil, args...))
+		_, err := a.outputSSH(ctx, projectRoot, target, a.remoteWPCommandWithFlags(target, nil, args...))
 		return err
 	})
 	output, err := a.outputSSH(ctx, projectRoot, target, remoteClearDiviCacheCommand(target))
