@@ -26,7 +26,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 ### Upgrading
 
 - A pull into DDEV or wp-env now creates an administrator with the login `admin` and the password `admin`. Set your own `local_admin`, or `none`, before you share a local site, for example through `ddev share`.
-- Older CLI versions stop with an unknown-key error on a config that uses `local_admin`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
+- Older CLI versions stop with an unknown-key error on a config that uses `local_admin` or `skip_placeholders`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
+- A pull without uploads now creates symbolic links and `wp-content/uploads/wp-ssh-bridge/`. If your repository tracks `wp-content/uploads`, do not commit them, or switch them off with `skip_placeholders: true`.
 - On macOS 12 or older, stay on 0.10.0.
 
 ## [0.10.0] - 2026-11-05
