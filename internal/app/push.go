@@ -47,6 +47,9 @@ func (a *App) dbPush(ctx context.Context, projectRoot string, cfg Config, useSCP
 	if err := a.ensureLocalDBDump(ctx, projectRoot, cfg, localDump); err != nil {
 		return err
 	}
+	if err := a.lockLocalAdminInDump(ctx, projectRoot, cfg, localDump); err != nil {
+		return err
+	}
 
 	remoteTmp := trimTrailingSlash(defaultString(target.RemoteTmpDir, "/tmp"))
 	projectName := firstNonEmpty(os.Getenv("DDEV_PROJECT"), filepath.Base(projectRoot), "wordpress")

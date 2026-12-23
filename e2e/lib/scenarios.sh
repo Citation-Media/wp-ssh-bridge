@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
+SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -40,6 +40,8 @@ describe_scenario() {
         pseudonymize-fails-closed) echo "a failing filter leaves nothing behind, on this machine or on the source" ;;
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
+        local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
+        local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
         ddev-pull) echo "direct pull into a DDEV project: tables, URLs, blocked plugins, cache rebuild" ;;
         ddev-native-pull) echo "ddev pull wp-ssh through the generated provider: the same checks" ;;
@@ -684,6 +686,62 @@ scenario_pseudonymize_clone() {
         "$(sql target "SELECT COUNT(*) FROM abc_users WHERE user_pass = '!pseudonymized'")" 0
 }
 
+# Whether WordPress accepts a login; prints 0 when it does.
+login_status() { # site login password
+    site_wp "$1" user check-password "$2" "$3" > /dev/null 2>&1 && echo 0 || echo "$?"
+}
+
+scenario_local_admin() {
+    seed source workstation target-config
+    local status=0
+    pull_workstation --skip-files || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_eq "standalone mode creates no account by default" \
+        "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'admin'")" 0
+
+    status=0
+    pull_workstation --local-admin admin:admin || status=$?
+    expect_ok "pull with --local-admin succeeds" "$status"
+    expect_output "Local administrator admin created"
+    expect_eq "WordPress accepts admin / admin" "$(login_status workstation admin admin)" 0
+    expect_eq "the account is an administrator" "$(site_wp workstation user get admin --field=roles)" administrator
+    expect_eq "the source's account keeps its pseudonym" \
+        "$(sql workstation "SELECT user_login FROM abc_users WHERE ID = 1")" user-1
+
+    status=0
+    cli workstation /work push --silent --allow-pseudonymized-push || status=$?
+    expect_ok "push of the pseudonymized copy succeeds" "$status"
+    expect_eq "the account's password is locked on the target" \
+        "$(sql target "SELECT user_pass FROM abc_users WHERE user_login = 'admin'")" '!pseudonymized'
+    expect_eq "WordPress on the target rejects admin / admin" "$(login_status target admin admin)" 1
+    expect_eq "the target carries no local administrator option" "$(option target abc_ wp_ssh_bridge_local_admin)" ""
+    expect_eq "the local login still works" "$(login_status workstation admin admin)" 0
+
+    printf 'pseudonymize_keep_user_ids: "1"\n' | in_machine workstation sh -c 'cat >> /work/.wp-ssh.yaml'
+    status=0
+    pull_workstation --skip-files --local-admin admin:admin || status=$?
+    expect_ok "pull with a kept account of the same name succeeds" "$status"
+    expect_output "an account named admin already exists"
+    expect_eq "the kept account keeps its password" "$(login_status workstation admin wpsb-e2e-admin)" 0
+
+    status=0
+    pull_workstation_real --skip-files --local-admin dev:dev || status=$?
+    expect_ok "pull of real data succeeds" "$status"
+    expect_eq "real data gets no local administrator" \
+        "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'dev'")" 0
+}
+
+scenario_local_admin_multisite() {
+    seed source-multisite workstation
+    in_machine workstation wp --path=/work/public --quiet config set MULTISITE true --raw
+    local status=0
+    pull_workstation --skip-files --db-reset none --local-admin admin:admin || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_output "Local administrator admin created"
+    expect_eq "the account is a super admin" \
+        "$(sql workstation "SELECT meta_value FROM abc_sitemeta WHERE meta_key = 'site_admins'" | grep -c '"admin"')" 1
+}
+
 # The checks a pull into a DDEV or wp-env project must pass: installation-only
 # export, the database emptied of everything else (db_reset database), URLs
 # moved to the project, the blocked plugin kept out, the cache rebuilt.
@@ -697,6 +755,7 @@ expect_project_pull() { # project wordpress-root local-url
     expect_eq "home in the database is the project URL" "$(option "$1" abc_ home)" "$3"
     expect_eq "no source URL left in options and posts" "$(url_rows "$1" abc_ source.wpsb.test)" 0
     expect_eq "users arrive pseudonymized" "$(sql "$1" "SELECT user_email FROM abc_users WHERE ID = 1")" user-1@example.invalid
+    expect_eq "WordPress accepts admin / admin" "$(login_status "$1" admin admin)" 0
     expect_blocked_plugins_cleaned "$1" local "$2"
     expect_path local "$2/wp-content/mu-plugins/wpsb-e2e-page-builders.php"
     expect_set "Elementor stand-in ran" "$(option "$1" abc_ wpsb_e2e_elementor_flushed)"
