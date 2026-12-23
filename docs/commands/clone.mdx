@@ -220,7 +220,7 @@ Page builders write their CSS to files or the database, and it still points at t
 
 Builders that are not installed are skipped, and so are versions without the command, such as Automatic.css 3 and Oxygen Classic. For those, regenerate the CSS in the plugin's settings.
 
-On multisite, Elementor and Beaver Builder run with `--network` and Divi's folder covers all sites. The other commands reach the main site only; run them with `--url=<site>` for each further site.
+On multisite, every command runs once for each site that has the builder, with `--url=<site>`, so a builder that is active on one subsite only is covered too. Divi's folder holds the CSS of all sites. On a large network this takes a while, because each run starts WordPress.
 
 A failure is reported as a warning and does not fail the clone; rerun the command from the table at the target to see the full error. Skip the step with `--skip-cache-rebuild`.
 

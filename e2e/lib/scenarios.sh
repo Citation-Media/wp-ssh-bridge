@@ -10,8 +10,8 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
-SUITE_DDEV="ddev-pull ddev-native-pull"
+SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite multisite-pull multisite-pull-scp multisite-push multisite-push-scp multisite-clone multisite-clone-scp"
+SUITE_DDEV="ddev-pull ddev-native-pull ddev-multisite"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
 
@@ -47,6 +47,13 @@ describe_scenario() {
         push-keeps-uploads) echo "a file push keeps uploads a pull left out, and mirrors them with --clone-images" ;;
         local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
         local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
+        multisite-pull) echo "a network of five sites, twice: every site's URLs, page builders, uploads, and the super admin" ;;
+        multisite-pull-scp) echo "the same without rsync" ;;
+        multisite-push) echo "a network over an existing one: a failed push recovers, every site keeps its uploads" ;;
+        multisite-push-scp) echo "the same without rsync" ;;
+        multisite-clone) echo "clone over an existing network: every site's URLs, uploads, and page builders" ;;
+        multisite-clone-scp) echo "the same without rsync, with --db-prefix" ;;
+        ddev-multisite) echo "a network pulled into DDEV, again over the first copy, and natively" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
         ddev-pull) echo "direct pull into a DDEV project: tables, URLs, blocked plugins, cache rebuild" ;;
         ddev-native-pull) echo "ddev pull wp-ssh through the generated provider: the same checks" ;;
@@ -900,6 +907,223 @@ scenario_local_admin_multisite() {
     expect_output "Local administrator admin created"
     expect_eq "the account is a super admin" \
         "$(sql workstation "SELECT meta_value FROM abc_sitemeta WHERE meta_key = 'site_admins'" | grep -c '"admin"')" 1
+}
+
+# --- multisite ------------------------------------------------------------------
+
+# What each site of a network answers over HTTP, as "status name home" per URL.
+network_answers() { # machine wordpress-root host/path...
+    local machine=$1 root=$2
+    shift 2
+    # shellcheck disable=SC2016 # Expanded in the container.
+    in_machine "$machine" sh -c '
+        root=$1; shift
+        php -S 127.0.0.1:8099 -t "$root" > /dev/null 2>&1 &
+        server=$!
+        sleep 1
+        for url in "$@"; do
+            curl -s -o /tmp/wpsb-answer -w "%{http_code} " -H "Host: ${url%%/*}" "http://127.0.0.1:8099/${url#*/}?rest_route=/"
+            php -r "\$site = json_decode(file_get_contents(\"/tmp/wpsb-answer\"), true); echo \$site[\"name\"] ?? \"-\", \" \", preg_replace(\"#^https?://#\", \"\", \$site[\"home\"] ?? \"-\"), PHP_EOL;"
+        done
+        kill "$server"' sh "$root" "$@"
+}
+
+# Checks each of the five sites by itself: where the network tables say it lives, its home,
+# and the URL in its post, its serialized option, and its unique column. Schemes are left
+# out, because DDEV may serve HTTP only.
+expect_network() { # database prefix main-host third-host
+    local id=0 site prefix data
+    for site in "$3" "$3/second" "$4" "shop.$3" "$3/fifth"; do
+        id=$((id + 1))
+        prefix=$2
+        [ "$id" = 1 ] || prefix="$2${id}_"
+        data=$(sql "$1" "SELECT CONCAT_WS(' ', (SELECT TRIM(TRAILING '/' FROM CONCAT(domain, path)) FROM ${2}blogs WHERE blog_id = $id), (SELECT option_value FROM ${prefix}options WHERE option_name = 'home'), (SELECT option_value FROM ${prefix}options WHERE option_name = 'siteurl'), (SELECT post_content FROM ${prefix}posts WHERE post_title = 'Network links'), (SELECT url FROM ${prefix}wpsb_links))" | sed 's#https\{0,1\}://##g')
+        expect_eq "site $id lives at $site" "$data" "$site $site $site $site/about/ $site/unique/"
+        # shellcheck disable=SC2016 # PHP code, for WP-CLI to evaluate.
+        data=$(site_wp "$1" --url="$site" eval '$data = get_option("wpsb_e2e_network"); echo $data["url"], " ", json_decode($data["json"], true)["url"], " ", unserialize($data["nested"])["url"];' 2> /dev/null | sed 's#https\{0,1\}://##g')
+        expect_eq "site $id reads its serialized data" "$data" "$site/ü $site/json/ $site/nested/"
+        expect_set "site $id rebuilt its page builder CSS" "$(option "$1" "$prefix" wpsb_e2e_elementor_flushed)"
+        data=$(option "$1" "$prefix" wpsb_e2e_breakdance_cleared)
+        if [ "$id" = 2 ]; then
+            expect_set "site 2 rebuilt the CSS of the builder only it runs" "$data"
+        else
+            expect_eq "site $id does not run that builder" "$data" ""
+        fi
+    done
+    expect_eq "the network lives at $3" "$(sql "$1" "SELECT CONCAT(domain, path) FROM ${2}site")" "$3/"
+}
+
+expect_network_answers() { # machine wordpress-root main-host third-host
+    expect_eq "every site answers with its own name and URL" \
+        "$(network_answers "$1" "$2" "$3/" "$3/second/" "$4/" "shop.$3/" "$3/fifth/")" \
+        "200 WPSB E2E Source $3
+200 Second $3/second
+200 Third $4
+200 Shop shop.$3
+200 Fifth $3/fifth"
+}
+
+# Without --clone-images, every site gets stand-ins of its own next to its real logo.
+expect_network_stand_ins() { # machine wordpress-root
+    local id directory own
+    for id in 1 2 3 4 5; do
+        directory="$2/wp-content/uploads/2026/09"
+        own=1600x900
+        if [ "$id" != 1 ]; then
+            directory="$2/wp-content/uploads/sites/$id/2026/09"
+            own="site-$id-1600x900"
+        fi
+        expect_eq "site $id has a stand-in of its own" \
+            "$(media_file "$1" "$directory" wpsb-photo.png) $(in_machine "$1" readlink "$directory/wpsb-photo.png" | sed 's#.*/##; s/-[123]\.png$//')" "link to 1600x900 $own"
+        expect_eq "site $id has its real logo" "$(media_file "$1" "$directory" wpsb-logo.png)" real
+    done
+}
+
+expect_network_uploads() { # machine wordpress-root
+    local id
+    expect_path "$1" "$2/wp-content/uploads/2026/09/source-1.jpg"
+    for id in 2 3 4 5; do
+        expect_path "$1" "$2/wp-content/uploads/sites/$id/2026/09/source-$id.jpg"
+    done
+}
+
+expect_local_super_admin() { # site main-host third-host
+    local url
+    expect_eq "WordPress accepts admin / admin" "$(login_status "$1" admin admin)" 0
+    for url in "$2" "$2/second" "$3" "shop.$2" "$2/fifth"; do
+        expect_eq "the local administrator manages $url" \
+            "$(site_wp "$1" --url="$url" eval 'echo (int) user_can(get_user_by("login", "admin"), "manage_options"), (int) user_can(get_user_by("login", "admin"), "manage_network");')" 11
+    done
+}
+
+multisite_pull() { # cli flags...
+    # The first pull meets network constants, but the database of a single site.
+    seed source-network workstation-network
+    local status=0 root=/work/public
+    pull_workstation --local-admin admin:admin "$@" || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_output "WordPress URLs replaced in the database export"
+    expect_output "Local maintenance mode disabled"
+    expect_no_path workstation "$root/.maintenance"
+    expect_network workstation abc_ workstation.wpsb.test third-local.test
+    expect_network_answers workstation "$root" workstation.wpsb.test third-local.test
+    expect_local_super_admin workstation workstation.wpsb.test third-local.test
+    expect_network_stand_ins workstation "$root"
+
+    # The next one replaces a network, and brings the uploads of every site.
+    status=0
+    pull_workstation --local-admin admin:admin --clone-images "$@" || status=$?
+    expect_ok "a second pull succeeds" "$status"
+    expect_network workstation abc_ workstation.wpsb.test third-local.test
+    expect_network_uploads workstation "$root"
+    expect_eq "a subsite's photo replaces its stand-in" \
+        "$(media_file workstation "$root/wp-content/uploads/sites/3/2026/09" wpsb-photo.png)" real
+}
+
+scenario_multisite_pull() { multisite_pull; }
+scenario_multisite_pull_scp() { multisite_pull --force-scp; }
+
+multisite_push() { # rsync|scp
+    seed source-network workstation-network target-network
+    local status=0 site=/var/www/site uploads flags=()
+    [ "$1" = rsync ] || flags=(--force-scp)
+    pull_workstation --local-admin admin:admin ${flags[@]+"${flags[@]}"} || status=$?
+    expect_ok "pull succeeds" "$status"
+    in_machine workstation sh -c 'cd /work/public/wp-content && mkdir -p uploads/sites/2/2026/12 && printf y > uploads/sites/2/2026/12/new.jpg'
+
+    # Stops between the import and the URL replacement, where WP-CLI cannot load the network.
+    in_machine workstation sh -c 'cd /work/public/wp-content && printf y > unreadable.txt && chmod 000 unreadable.txt'
+    status=0
+    cli workstation /work push --silent --allow-pseudonymized-push ${flags[@]+"${flags[@]}"} || status=$?
+    expect_fail "a push that cannot read a local file stops" "$status"
+    expect_output "Push target database imported"
+    expect_no_path target "$site/.maintenance"
+    in_machine workstation rm -f /work/public/wp-content/unreadable.txt
+
+    status=0
+    cli workstation /work push --silent --allow-pseudonymized-push ${flags[@]+"${flags[@]}"} || status=$?
+    expect_ok "the next push succeeds" "$status"
+    expect_output "Remote maintenance mode enabled"
+    expect_output "Remote maintenance mode disabled"
+    expect_no_path target "$site/.maintenance"
+    expect_network target abc_ target.wpsb.test third-target.test
+    expect_network_answers target "$site" target.wpsb.test third-target.test
+    expect_eq "the local administrator is locked on the target" \
+        "$(sql target "SELECT user_pass FROM abc_users WHERE user_login = 'admin'")" '!pseudonymized'
+    for uploads in uploads uploads/sites/2 uploads/sites/3; do
+        expect_path target "$site/wp-content/$uploads/2026/01/target.jpg"
+    done
+    expect_path target "$site/wp-content/uploads/sites/2/2026/12/new.jpg"
+    expect_no_path target "$site/wp-content/uploads/sites/2/2026/09/wpsb-photo.png"
+
+    # With the real uploads of every site here, a push mirrors them.
+    status=0
+    pull_workstation --skip-db --clone-images ${flags[@]+"${flags[@]}"} || status=$?
+    expect_ok "pull of the uploads succeeds" "$status"
+    status=0
+    cli workstation /work push --silent --skip-db --clone-images ${flags[@]+"${flags[@]}"} || status=$?
+    expect_ok "file push with --clone-images succeeds" "$status"
+    for uploads in uploads/sites/2 uploads/sites/3; do
+        if [ "$1" = rsync ]; then
+            expect_no_path target "$site/wp-content/$uploads/2026/01/target.jpg"
+        else
+            expect_path target "$site/wp-content/$uploads/2026/01/target.jpg"
+        fi
+    done
+    expect_network_uploads target "$site"
+}
+
+scenario_multisite_push() { multisite_push rsync; }
+scenario_multisite_push_scp() { multisite_push scp; }
+
+multisite_clone() { # prefix cli flags...
+    local prefix=$1 status=0 site=/var/www/site
+    shift
+    seed source-network target-network
+    clone_on_target --local-url https://target.wpsb.test "$@" || status=$?
+    expect_ok "clone succeeds" "$status"
+    expect_no_path target "$site/.maintenance"
+    # Without a mapping, the site on its own domain keeps it.
+    expect_network target "$prefix" target.wpsb.test third.wpsb.test
+    expect_network_answers target "$site" target.wpsb.test third.wpsb.test
+    expect_network_uploads target "$site"
+}
+
+scenario_multisite_clone() {
+    multisite_clone abc_
+    expect_output "Local maintenance mode disabled"
+}
+scenario_multisite_clone_scp() { multisite_clone new_ --force-scp --db-prefix new_; }
+
+# DDEV takes the source's wp-config.php on every pull, so from the second pull on it names the
+# source's domain while the database holds the local one.
+scenario_ddev_multisite() {
+    seed source-network
+    ddev_ensure
+    ddev_reset
+    local status=0 host third
+    host=$(ddev_url | sed 's#^https\{0,1\}://##')
+    third="third-$host"
+    printf 'pull_domain_replacements:\n  - old: "third.wpsb.test"\n    new: "%s"\n' "$third" >> "$DDEV_DIR/.ddev/wp-ssh.yaml"
+    local_run "$DDEV_DIR" wp-ssh-bridge pull --silent -y || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_network ddev abc_ "$host" "$third"
+    expect_local_super_admin ddev "$host" "$third"
+
+    status=0
+    local_run "$DDEV_DIR" wp-ssh-bridge pull --silent -y || status=$?
+    expect_ok "a second pull succeeds" "$status"
+    expect_output "Local maintenance mode enabled"
+    expect_output "Local maintenance mode disabled"
+    expect_no_path local "$DDEV_DIR/.maintenance"
+    expect_network ddev abc_ "$host" "$third"
+
+    status=0
+    local_run "$DDEV_DIR" ddev pull wp-ssh -y || status=$?
+    expect_ok "ddev pull succeeds" "$status"
+    expect_network ddev abc_ "$host" "$third"
+    expect_local_super_admin ddev "$host" "$third"
+    source_config > "$DDEV_DIR/.ddev/wp-ssh.yaml"
 }
 
 # The checks a pull into a DDEV or wp-env project must pass: installation-only

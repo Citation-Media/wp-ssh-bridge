@@ -5,10 +5,13 @@
 #   wpsb-seed source               the pull source (shared by source and legacy)
 #   wpsb-seed source-shop [both|legacy]  the source plus WooCommerce, EDD, and customers
 #   wpsb-seed source-multisite     the source converted to a multisite network
+#   wpsb-seed source-network       that network with five sites, in subdirectories and on own domains
 #   wpsb-seed target               an empty push or clone target
 #   wpsb-seed target-config [prefix]  a new host: core and wp-config.php, empty database
 #   wpsb-seed target-site [prefix] a target that already runs WordPress
+#   wpsb-seed target-network       a target that already runs a multisite network with uploads
 #   wpsb-seed workstation          a standalone project with an older local site
+#   wpsb-seed workstation-network  that project with the network constants and domain mappings
 #   wpsb-seed plugin-stub <root> <slug>  a do-nothing plugin under that slug
 #
 # Test credentials only. The admin password exists so the sites are complete;
@@ -106,6 +109,29 @@ seed_source_multisite() {
     wp eval-file "$FIXTURES/media-data.php" 2
 }
 
+# Sites 2 and 5 live in subdirectories, 4 on a subdomain, and 3 on a domain of its own.
+seed_source_network() {
+    seed_source_multisite
+    wp site create --slug=third --title="Third" --email=third@example.test
+    wp site create --slug=shop --title="Shop" --email=shop@example.test
+    wp site create --slug=fifth --title="Fifth" --email=fifth@example.test
+    wp eval-file "$FIXTURES/network-sites.php"
+    for site in 3 4 5; do wp eval-file "$FIXTURES/media-data.php" "$site"; done
+    cp -a "$FIXTURES/plugins/wpsb-e2e-subsite-builder" wp-content/plugins/
+    wp plugin activate wpsb-e2e-subsite-builder --url=source.wpsb.test/second/
+}
+
+# The constants WordPress asks for in the wp-config.php of a network.
+network_config() { # path host
+    wp --path="$1" config set WP_ALLOW_MULTISITE true --raw
+    wp --path="$1" config set MULTISITE true --raw
+    wp --path="$1" config set SUBDOMAIN_INSTALL false --raw
+    wp --path="$1" config set DOMAIN_CURRENT_SITE "$2"
+    wp --path="$1" config set PATH_CURRENT_SITE /
+    wp --path="$1" config set SITE_ID_CURRENT_SITE 1 --raw
+    wp --path="$1" config set BLOG_ID_CURRENT_SITE 1 --raw
+}
+
 seed_target() {
     empty_dir "$SITE"
     reset_database target
@@ -131,6 +157,18 @@ seed_target_site() {
     wp --path="$SITE" db query "CREATE TABLE other_app_sessions (id INT PRIMARY KEY, token VARCHAR(64)); INSERT INTO other_app_sessions VALUES (1, 'shares the target database');"
 }
 
+seed_target_network() {
+    seed_target_site abc_
+    cd "$SITE"
+    wp core multisite-convert --title="WPSB E2E Previous Network"
+    wp site create --slug=second --title="Previous second" --email=second@example.test
+    wp site create --slug=third --title="Previous third" --email=third@example.test
+    for uploads in uploads uploads/sites/2 uploads/sites/3; do
+        mkdir -p "wp-content/$uploads/2026/01"
+        printf 'uploaded on the target\n' > "wp-content/$uploads/2026/01/target.jpg"
+    done
+}
+
 seed_workstation() {
     empty_dir /work
     # An older local copy under the default prefix, and a table of something
@@ -148,14 +186,30 @@ push_url: https://target.wpsb.test
 YAML
 }
 
+seed_workstation_network() {
+    seed_workstation
+    network_config /work/public workstation.wpsb.test
+    cat >> /work/.wp-ssh.yaml <<'YAML'
+pull_domain_replacements:
+  - old: "third.wpsb.test"
+    new: "third-local.test"
+push_domain_replacements:
+  - old: "third-local.test"
+    new: "third-target.test"
+YAML
+}
+
 case "${1:-}" in
     source) seed_source ;;
     source-shop) seed_source_shop "${2:-both}" ;;
     source-multisite) seed_source_multisite ;;
+    source-network) seed_source_network ;;
     target) seed_target ;;
     target-config) seed_target_config "${2:-}" ;;
     target-site) seed_target_site "${2:-}" ;;
+    target-network) seed_target_network ;;
     workstation) seed_workstation ;;
+    workstation-network) seed_workstation_network ;;
     plugin-stub) plugin_stub "$2" "$3" ;;
-    *) printf 'usage: wpsb-seed source|source-shop [both|legacy]|source-multisite|target|target-config [prefix]|target-site [prefix]|workstation|plugin-stub <root> <slug>\n' >&2; exit 2 ;;
+    *) printf 'usage: wpsb-seed source|source-shop [both|legacy]|source-multisite|source-network|target|target-config [prefix]|target-site [prefix]|target-network|workstation|workstation-network|plugin-stub <root> <slug>\n' >&2; exit 2 ;;
 esac

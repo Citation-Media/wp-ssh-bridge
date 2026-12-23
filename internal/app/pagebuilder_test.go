@@ -67,34 +67,103 @@ printf '%s\n' "$*" >> `+shellQuote(argsFile)+`
 	}
 }
 
-func TestRebuildRemotePageBuilderCachesUsesNetworkFlagOnMultisite(t *testing.T) {
-	dir := t.TempDir()
-	argsFile := filepath.Join(dir, "ssh-args.txt")
-	installFakeSSH(t, dir, `#!/bin/sh
-printf '%s\n' "$*" >> `+shellQuote(argsFile)+`
-case "$*" in
-*"'core' 'is-installed' '--network'"*) exit 0 ;;
+// networkFakeWP is a network of four sites. Bricks runs on the main site and on two subsites
+// with the same setup, where it fails on one; Breakdance runs on one subsite only.
+const networkFakeWP = `case "$*" in
+*"core is-installed --network"*) exit 0 ;;
+*get_sites*) printf 'Notice: noise\n\nwp-ssh-site=aaa\texample.com/\n\nwp-ssh-site=bbb\texample.com/second/\n\nwp-ssh-site=aaa\tthird.test/\n\nwp-ssh-site=aaa\tfourth.example.com/\n'; exit 0 ;;
+*"--url=example.com/second/ breakdance clear_cache"*) exit 0 ;;
+*"--url=example.com/second/"*) ;;
+*"--url=third.test/ bricks regenerate_assets"*) echo "Error: Bricks exploded." >&2; exit 1 ;;
+*"--url="*" bricks regenerate_assets"*) exit 0 ;;
 esac
-`+pageBuilderFakeWP)
-	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
+echo "Error: 'x' is not a registered wp command. See 'wp help' for available commands." >&2
+exit 1
+`
+
+// networkBuilderCalls returns the calls that load plugins: every site that runs a builder,
+// and one site of each setup that does not.
+func networkBuilderCalls() string {
+	calls := []string{}
+	for _, builder := range pageBuilderCaches {
+		sites := []string{"example.com/", "example.com/second/"}
+		if builder.name == "Bricks" {
+			sites = append(sites, "third.test/", "fourth.example.com/")
+		}
+		for _, site := range sites {
+			calls = append(calls, "--url="+site+" "+strings.Join(builder.command, " "))
+		}
+	}
+	return strings.Join(calls, "\n")
+}
+
+func assertNetworkBuilderCalls(t *testing.T, log string, stdout string, stderr string, label string) {
+	t.Helper()
+	calls := []string{}
+	for _, line := range strings.Split(log, "\n") {
+		if at := strings.Index(line, "--url="); at >= 0 {
+			calls = append(calls, line[at:])
+		}
+	}
+	if got := strings.Join(calls, "\n"); got != networkBuilderCalls() {
+		t.Errorf("builder calls:\n%s\nwant:\n%s", got, networkBuilderCalls())
+	}
+	for _, want := range []string{label + " Bricks CSS rebuilt on 2 sites", label + " Breakdance CSS rebuilt on 1 site"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("missing %q:\n%s", want, stdout)
+		}
+	}
+	if !strings.Contains(stderr, "Bricks CSS on third.test/: ") || !strings.Contains(stderr, "Bricks exploded") {
+		t.Errorf("missing the warning for the failing site:\n%s", stderr)
+	}
+}
+
+func TestRebuildLocalPageBuilderCachesCoversEverySiteOfANetwork(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "wp-args.txt")
+	installFakeCommand(t, dir, "wp", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+shellQuote(argsFile)+"\n"+networkFakeWP)
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
 	app := newApp(strings.NewReader(""), &stdout, &stderr)
 
-	cfg := Config{PushUser: "deploy", PushHost: "example.com", PushRemotePath: "/var/www/html"}
-	app.rebuildRemotePageBuilderCaches(context.Background(), dir, cfg)
+	app.rebuildLocalPageBuilderCaches(context.Background(), dir, Config{LocalWPPath: "."})
 
-	argsBytes, err := os.ReadFile(argsFile)
+	log, err := os.ReadFile(argsFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(argsBytes), "'--allow-root' 'elementor' 'flush-css' '--network'") {
-		t.Errorf("missing multisite Elementor command without skip flags:\n%s", argsBytes)
+	assertNetworkBuilderCalls(t, string(log), stdout.String(), stderr.String(), "Local")
+}
+
+// The remote commands run in a real shell, so the quoting of the PHP code is covered too.
+func TestRebuildRemotePageBuilderCachesCoversEverySiteOfANetwork(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "wp-args.txt")
+	installFakeCommand(t, dir, "wp", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+shellQuote(argsFile)+"\n"+networkFakeWP)
+	installFakeSSH(t, dir, "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n")
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
+	app := newApp(strings.NewReader(""), &stdout, &stderr)
+	cfg := Config{PushUser: "deploy", PushHost: "example.com", PushRemotePath: dir}
+	app.remoteWPCLIModes = map[string]string{remoteTargetKey(cfg.pushTarget()): "wp"}
+
+	app.rebuildRemotePageBuilderCaches(context.Background(), dir, cfg)
+
+	log, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), "Remote Elementor CSS rebuilt") {
-		t.Errorf("missing Elementor success:\n%s", stdout.String())
-	}
-	if !strings.Contains(stderr.String(), "Could not rebuild remote Beaver Builder CSS") {
-		t.Errorf("missing Beaver Builder warning:\n%s", stderr.String())
+	assertNetworkBuilderCalls(t, string(log), stdout.String(), stderr.String(), "Remote")
+}
+
+func TestRebuildPageBuilderCachesFallsBackToTheMainSite(t *testing.T) {
+	dir := t.TempDir()
+	installFakeCommand(t, dir, "wp", "#!/bin/sh\ncase \"$*\" in *--network*) exit 0 ;; esac\n"+pageBuilderFakeWP)
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
+	app := newApp(strings.NewReader(""), &stdout, &stderr)
+
+	app.rebuildLocalPageBuilderCaches(context.Background(), dir, Config{LocalWPPath: "."})
+
+	if !strings.Contains(stderr.String(), "rebuilt on its main site only") || !strings.Contains(stdout.String(), "Local Elementor CSS rebuilt\n") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	}
 }
 
