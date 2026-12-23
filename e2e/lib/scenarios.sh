@@ -321,6 +321,7 @@ scenario_pull_legacy() {
 scenario_page_builders() {
     seed source workstation
     in_machine source wp --path=/var/www/site --quiet option update wpsb_e2e_fail_bricks 1
+    in_machine source sh -c 'mkdir -p /var/www/site/wp-content/et-cache/42 && echo "a{}" > /var/www/site/wp-content/et-cache/42/divi.css'
 
     # With files: the stand-ins are an mu-plugin the pull brings along.
     local status=0
@@ -329,6 +330,10 @@ scenario_page_builders() {
     expect_output "Local Elementor CSS rebuilt"
     expect_output "Could not rebuild local Bricks CSS"
     expect_set "Elementor stand-in ran locally" "$(option workstation abc_ wpsb_e2e_elementor_flushed)"
+    expect_output "Local Automatic.css CSS rebuilt"
+    expect_set "Automatic.css stand-in ran locally" "$(option workstation abc_ wpsb_e2e_acss_regenerated)"
+    expect_output "Local Divi CSS cleared"
+    expect_no_path workstation /work/public/wp-content/et-cache/42
 
     sql workstation "DELETE FROM abc_options WHERE option_name = 'wpsb_e2e_elementor_flushed'"
     status=0

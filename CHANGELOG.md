@@ -7,6 +7,7 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 ### Added
 
 - Show placeholder images for the uploads a pull leaves out, so layouts hold together without `--clone-images`. A small must-use plugin in the local copy answers requests for missing images in exactly the size the page expects, in the site's main color with its logo, or the site title when there is none. The pull downloads the original files of the logo and the site icon for this; the database stays unchanged and no other images are stored. A push never sends the plugin, and a pull with `--clone-images` removes it. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
+- Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
 
 ## [0.10.0] - 2026-11-05
 
