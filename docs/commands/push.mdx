@@ -125,14 +125,16 @@ Check where a push will go before you run it: the push values in the config file
 ```text
 wp-config.php         the target keeps its own database credentials
 wp-config-ddev.php    DDEV's generated config
-wp-content/mu-plugins/wp-ssh-bridge-placeholders.php
-                      the plugin that shows placeholder images in a pulled copy
 .ddev/                local DDEV state
 .git/                 your repository
 .wp-ssh/              the CLI's scratch directory, including the downloaded dump
 ```
 
 That list is deliberately short. A push is meant to make the target match your local tree, so everything else, including `wp-content/uploads` and your plugins and themes, is sent. What a pull leaves out, such as `.env`, copies of `wp-config.php`, dumps, backups, protected downloads, and form uploads, is sent if you have it locally, but not deleted from the target if you do not.
+
+### Uploads after a pull without images
+
+A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. As long as they are there, a push treats `wp-content/uploads` differently from the rest: it sends the files that really exist locally, such as an image you just uploaded, leaves the stand-ins out, and deletes nothing in the target's uploads. To remove an image from the target, delete it there.
 
 ## Flags
 

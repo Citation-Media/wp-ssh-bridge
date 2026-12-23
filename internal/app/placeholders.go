@@ -5,6 +5,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,153 +16,345 @@ import (
 	"strings"
 )
 
-// placeholderPluginPath is where a pull without uploads puts the must-use plugin that
-// answers for the missing images. File syncs leave it out in both directions, so it never
-// reaches a push target and a pull does not delete it.
-const placeholderPluginPath = "wp-content/mu-plugins/wp-ssh-bridge-placeholders.php"
+const (
+	uploadsDirectory = "wp-content/uploads"
+	// placeholderDirectory holds the generated images. The images a pull leaves out are
+	// links to them, which is also how a push tells them from real ones.
+	placeholderDirectory = uploadsDirectory + "/wp-ssh-bridge"
+	// sourceImagesPrefix starts the line in which the script reports its result.
+	sourceImagesPrefix = "wp-ssh-bridge:"
+)
 
-//go:embed assets/wp-ssh-bridge-placeholders.php
-var placeholderPlugin []byte
+//go:embed assets/source-images.php
+var sourceImagesScript string
 
-// updatePlaceholders installs the placeholder plugin after a pull that left the uploads
-// out, and removes it when they came along or placeholders are switched off. The site
-// works without it, so problems are warnings.
-func (a *App) updatePlaceholders(ctx context.Context, projectRoot string, cfg Config) {
-	wpRoot := localWPRoot(projectRoot, cfg)
-	plugin := filepath.Join(wpRoot, filepath.FromSlash(placeholderPluginPath))
+// sourceImages is what the script found at the source. Paths are relative to the uploads
+// directory.
+type sourceImages struct {
+	Images []sourceImage `json:"images"`
+	Copies []string      `json:"copies"`
+	Logos  []string      `json:"logos"`
+	Colors []string      `json:"colors"`
+	Title  string        `json:"title"`
+}
+
+type sourceImage struct {
+	Path   string
+	Width  int
+	Height int
+	Clear  bool
+}
+
+// UnmarshalJSON reads the list form, which keeps a large library's report small.
+func (picture *sourceImage) UnmarshalJSON(data []byte) error {
+	fields := []any{&picture.Path, &picture.Width, &picture.Height, &picture.Clear}
+	return json.Unmarshal(data, &fields)
+}
+
+// createPlaceholders puts a stand-in in the place of every image a pull left out, so the
+// database needs no change. Logos, icons, and very small images are downloaded instead. The
+// site works without them, so problems are warnings.
+func (a *App) createPlaceholders(ctx context.Context, root string, cfg Config) {
+	wpRoot := localWPRoot(root, cfg)
 	if cfg.CloneImages || cfg.SkipPlaceholders {
-		if err := os.Remove(plugin); err != nil && !errors.Is(err, os.ErrNotExist) {
-			a.UI.Warning("Could not remove the placeholder image plugin: %s", err)
-		}
 		return
 	}
-	// Without the standard layout there is no place WordPress would load the plugin from.
-	if info, err := os.Stat(filepath.Join(wpRoot, "wp-content")); err != nil || !info.IsDir() {
+	var found sourceImages
+	if err := a.runStep("Reading image sizes at the pull source", "Image sizes read", func() (err error) {
+		found, err = a.readSourceImages(ctx, root, cfg.pullTarget())
+		return err
+	}); err != nil {
+		a.UI.Warning("Could not create placeholder images, so images the pull left out are missing: %s", err)
 		return
 	}
-	if isWPEnvRoot(projectRoot) {
-		if status, ok := wpEnvStatus(projectRoot); ok && mountsMUPlugins(wpEnvContainerMounts(status.InstallPath)) {
-			a.UI.Warning("Skipping placeholder images: wp-env mounts your own wp-content/mu-plugins over the pulled one.")
-			return
-		}
+	uploads := filepath.Join(wpRoot, filepath.FromSlash(uploadsDirectory))
+	// The images may have changed at the source, and a download must not run into a link.
+	if err := removePlaceholders(uploads); err != nil {
+		a.UI.Warning("Could not replace the placeholder images of an earlier pull: %s", err)
+		return
 	}
+	// Before the drawing, which needs the logo.
+	if err := a.pullSmallImages(ctx, root, cfg.pullTarget(), uploads, found.Copies); err != nil {
+		a.UI.Warning("Could not download the site logo and icons: %s", err)
+	}
+	if len(found.Images) == 0 {
+		return
+	}
+	if err := a.runStepResult("Creating placeholder images", func() (string, error) {
+		count, err := linkPlaceholders(uploads, found)
+		return fmt.Sprintf("%d missing %s replaced by placeholders", count, pluralNoun(count, "image")), err
+	}); err != nil {
+		a.UI.Warning("Could not create all placeholder images: %s", err)
+	}
+}
 
-	if err := a.runStep("Setting up placeholders for images left out", "Placeholders set up for images left out", func() error {
-		if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+// readSourceImages runs the embedded script at the source, without its plugins and themes.
+func (a *App) readSourceImages(ctx context.Context, root string, target RemoteTarget) (sourceImages, error) {
+	code := "$private = array(" + phpStringList(privateUploadDirectories) + ");\n" + strings.TrimPrefix(sourceImagesScript, "<?php\n")
+	output, err := a.outputSSH(ctx, root, target, remoteWPCommandWithFlags(target, []string{"--skip-plugins", "--skip-themes"}, "eval", code))
+	if err != nil {
+		return sourceImages{}, err
+	}
+	return parseSourceImages(output)
+}
+
+// parseSourceImages finds the report below whatever the site printed before it.
+func parseSourceImages(output string) (sourceImages, error) {
+	found := sourceImages{}
+	lines := nonEmptyLines(output)
+	for index := len(lines) - 1; index >= 0; index-- {
+		if payload, ok := strings.CutPrefix(lines[index], sourceImagesPrefix); ok {
+			return found, json.Unmarshal([]byte(payload), &found)
+		}
+	}
+	return found, errors.New("WP-CLI returned no result")
+}
+
+// linkPlaceholders draws the images and links every missing one to its stand-in. It returns
+// the number of links.
+func linkPlaceholders(uploads string, found sourceImages) (int, error) {
+	links := map[string]placeholderImage{}
+	needed := map[placeholderImage]bool{}
+	images := []placeholderImage{}
+	for _, missing := range found.Images {
+		file, ok := uploadPath(missing.Path)
+		if !ok {
+			continue
+		}
+		// A real local file stays.
+		if _, err := os.Lstat(filepath.Join(uploads, file)); err == nil {
+			continue
+		}
+		picture := placeholderFor(missing)
+		links[file] = picture
+		if !needed[picture] {
+			needed[picture] = true
+			images = append(images, picture)
+		}
+	}
+	if len(links) == 0 {
+		return 0, nil
+	}
+	directory := filepath.Join(uploads, path.Base(placeholderDirectory))
+	if err := newPlaceholderStyle(uploads, found).createAll(directory, images); err != nil {
+		return 0, err
+	}
+	count := 0
+	for file, picture := range links {
+		link := filepath.Join(uploads, file)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			return count, err
+		}
+		// Relative, so the link also holds inside a container that mounts the project
+		// somewhere else.
+		target, err := filepath.Rel(filepath.Dir(link), filepath.Join(directory, picture.name()))
+		if err != nil {
+			return count, err
+		}
+		if err := os.Symlink(target, link); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+// maxPlaceholderLength is WordPress' own limit for the longer side of an image.
+const maxPlaceholderLength = 2560
+
+// placeholderFor picks the stand-in for an image. Sizes are rounded by up to 2.5 percent, so
+// a large media library shares a limited number of files, and three shades keep neighbours
+// apart. All sizes of one image have the same shade.
+func placeholderFor(missing sourceImage) placeholderImage {
+	extension := strings.ToLower(path.Ext(missing.Path))
+	switch extension {
+	case ".jpeg":
+		extension = ".jpg"
+	case ".jpg", ".png", ".webp", ".svg":
+	case ".gif":
+		// A GIF has no translucent colors.
+		if missing.Clear {
+			extension = ".png"
+		}
+	default:
+		// Browsers and PHP go by the contents of an image, not by its name.
+		extension = ".png"
+	}
+	width, height := missing.Width, missing.Height
+	if width <= 0 || height <= 0 {
+		width, height = 1200, 800
+	}
+	shrink := min(1, maxPlaceholderLength/float64(max(width, height)))
+	picture := placeholderImage{
+		width:     roundPlaceholderLength(float64(width) * shrink),
+		height:    roundPlaceholderLength(float64(height) * shrink),
+		shade:     1,
+		clear:     missing.Clear && extension != ".jpg",
+		extension: extension,
+	}
+	if !picture.clear && extension != ".svg" {
+		name := resizedImageSuffix.ReplaceAllString(path.Base(missing.Path), "")
+		picture.shade += int(crc32.ChecksumIEEE([]byte(name)) % uint32(len(placeholderShades)))
+	}
+	return picture
+}
+
+// resizedImageSuffix is what WordPress appends to the name of an image, up to its end.
+var resizedImageSuffix = regexp.MustCompile(`(?:-[0-9]+x[0-9]+(?:@2x)?|-scaled)?(?:\.[A-Za-z0-9]+){1,2}$`)
+
+func roundPlaceholderLength(length float64) int {
+	step := 50.0
+	switch {
+	case length < 100:
+		step = 1
+	case length < 400:
+		step = 5
+	case length < 1000:
+		step = 10
+	}
+	return max(1, int(math.Round(length/step)*step))
+}
+
+// placeholdersExist reports whether links stand in for images of this copy.
+func placeholdersExist(wpRoot string) bool {
+	return fileExists(filepath.Join(wpRoot, filepath.FromSlash(placeholderDirectory)))
+}
+
+// removePlaceholders deletes the links and images of an earlier pull.
+func removePlaceholders(uploads string) error {
+	directory := filepath.Join(uploads, path.Base(placeholderDirectory))
+	if !fileExists(directory) {
+		return nil
+	}
+	if err := walkUploads(uploads, func(file string, placeholder bool) error {
+		if placeholder {
+			return os.Remove(filepath.Join(uploads, file))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Last, so an interrupted run is finished by the next one.
+	return os.RemoveAll(directory)
+}
+
+// realUploads lists the files in the uploads directory that are not placeholders, relative
+// to the WordPress root.
+func realUploads(wpRoot string) ([]string, error) {
+	files := []string{}
+	err := walkUploads(filepath.Join(wpRoot, filepath.FromSlash(uploadsDirectory)), func(file string, placeholder bool) error {
+		if !placeholder {
+			files = append(files, path.Join(uploadsDirectory, filepath.ToSlash(file)))
+		}
+		return nil
+	})
+	return files, err
+}
+
+// walkUploads visits every file and link outside the placeholder directory.
+func walkUploads(uploads string, visit func(file string, placeholder bool) error) error {
+	directory := filepath.Join(uploads, path.Base(placeholderDirectory))
+	// The directory itself may be a link to another disk.
+	return filepath.WalkDir(uploads+string(filepath.Separator), func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(plugin, placeholderPlugin, 0o644)
-	}); err != nil {
-		a.UI.Warning("Images the pull left out stay missing: %s", err)
-		return
-	}
-	if err := a.pullBrandImages(ctx, projectRoot, cfg); err != nil {
-		a.UI.Warning("Could not download the site logo, so placeholders show the site title: %s", err)
-	}
-}
-
-// mountsMUPlugins reports whether wp-env mounts a directory that hides the pulled
-// mu-plugins directory.
-func mountsMUPlugins(mounts []string) bool {
-	for _, mount := range mounts {
-		switch strings.Trim(mount, "/") {
-		case "wp-content", "wp-content/mu-plugins":
-			return true
+		if entry.IsDir() {
+			if filepath.Clean(name) == directory {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-	}
-	return false
+		placeholder := false
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(name)
+			if err != nil {
+				return err
+			}
+			placeholder = !filepath.IsAbs(target) && filepath.Dir(filepath.Join(filepath.Dir(name), target)) == directory
+		}
+		file, err := filepath.Rel(uploads, name)
+		if err != nil {
+			return err
+		}
+		return visit(file, placeholder)
+	})
 }
 
-// pullBrandImages downloads the originals of the site logo and icon, which the
-// placeholders show. Files that exist locally are left alone.
-func (a *App) pullBrandImages(ctx context.Context, projectRoot string, cfg Config) error {
-	wpRoot := localWPRoot(projectRoot, cfg)
+// pullSmallImages downloads the files the script picked. Files that exist locally are left
+// alone.
+func (a *App) pullSmallImages(ctx context.Context, root string, target RemoteTarget, uploads string, files []string) error {
 	missing := []string{}
-	for _, file := range a.brandImages(ctx, projectRoot, cfg) {
-		if !fileExists(filepath.Join(wpRoot, filepath.FromSlash(file))) {
-			missing = append(missing, file)
+	for _, name := range files {
+		file, ok := uploadPath(name)
+		if ok && !fileExists(filepath.Join(uploads, file)) {
+			missing = append(missing, filepath.ToSlash(file))
 		}
 	}
 	if len(missing) == 0 {
 		return nil
 	}
-
-	target := cfg.pullTarget()
-	// The native DDEV post-pull runs in its own process, without a preflight.
-	if err := a.openSSHSession(ctx, projectRoot, target); err != nil {
+	if err := os.MkdirAll(uploads, 0o755); err != nil {
 		return err
 	}
-	return a.runStep("Downloading the site logo for placeholders", "Site logo downloaded for placeholders", func() error {
-		return a.tarPipeFromRemote(ctx, projectRoot, target, brandImagesCommand(target, missing), wpRoot)
+	return a.runStep("Downloading the site logo and icons", "Site logo and icons downloaded", func() error {
+		for _, batch := range batchBySize(missing, maxFileListBytes) {
+			if err := a.tarPipeFromRemote(ctx, root, target, packUploadsCommand(target, batch), uploads); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
-// brandImagesCommand packs the files that exist at the source.
-func brandImagesCommand(target RemoteTarget, files []string) string {
+// maxFileListBytes stays well below the 128 KB Linux allows for one argument, and the
+// command goes to the remote shell as one.
+const maxFileListBytes = 60_000
+
+func batchBySize(files []string, limit int) [][]string {
+	batches := [][]string{}
+	size := limit + 1
+	for _, file := range files {
+		length := len(shellQuote(file)) + 1
+		if size+length > limit {
+			batches = append(batches, nil)
+			size = 0
+		}
+		batches[len(batches)-1] = append(batches[len(batches)-1], file)
+		size += length
+	}
+	return batches
+}
+
+// packUploadsCommand packs the files that still exist at the source.
+func packUploadsCommand(target RemoteTarget, files []string) string {
 	quoted := make([]string, 0, len(files))
 	for _, file := range files {
-		quoted = append(quoted, shellQuote(file))
+		// The prefix keeps tar from reading a name as an option.
+		quoted = append(quoted, shellQuote("./"+file))
 	}
 	return strings.Join([]string{
 		"set -eu;",
-		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)) + ";",
+		"cd " + shellQuote(trimTrailingSlash(target.RemotePath)+"/"+uploadsDirectory) + ";",
 		"set --;",
 		"for file in " + strings.Join(quoted, " ") + "; do",
 		`if [ -f "$file" ]; then set -- "$@" "$file"; fi;`,
 		"done;",
-		`[ $# -gt 0 ] || { echo 'the logo file does not exist at the source' >&2; exit 2; };`,
-		`tar -czf - "$@"`,
+		`[ $# -gt 0 ] || { echo 'the files do not exist at the source' >&2; exit 2; };`,
+		`tar -czhf - "$@"`,
 	}, " ")
 }
 
-var attachmentID = regexp.MustCompile(`^[1-9][0-9]*$`)
-
-// brandImages names the logo and icon files of the pulled site, relative to the
-// WordPress root.
-func (a *App) brandImages(ctx context.Context, projectRoot string, cfg Config) []string {
-	logo, _ := a.wpOutputSilent(ctx, projectRoot, cfg, "theme", "mod", "get", "custom_logo", "--format=json")
-	icon, _ := a.wpOutputSilent(ctx, projectRoot, cfg, "option", "get", "site_icon")
-
-	files := []string{}
-	for _, id := range []string{parseThemeMod(logo), strings.TrimSpace(icon)} {
-		if !attachmentID.MatchString(id) {
-			continue
-		}
-		attached, _ := a.wpOutputSilent(ctx, projectRoot, cfg, "post", "meta", "get", id, "_wp_attached_file")
-		if file, ok := brandImagePath(attached); ok {
-			files = append(files, file)
-		}
-	}
-	return compactStrings(files)
-}
-
-// parseThemeMod reads the value from `wp theme mod get <name> --format=json`, where an
-// attachment id is a number or a string.
-func parseThemeMod(output string) string {
-	payload, err := jsonPayload(output)
-	if err != nil {
-		return ""
-	}
-	var mods []struct {
-		Value json.RawMessage `json:"value"`
-	}
-	if err := json.Unmarshal([]byte(payload), &mods); err != nil || len(mods) == 0 {
-		return ""
-	}
-	return strings.Trim(string(mods[0].Value), `"`)
-}
-
-// brandImagePath turns an attachment's stored path into one below the WordPress root. The
-// path comes from the pulled database, so anything but an image inside the uploads
-// directory is refused.
-func brandImagePath(attached string) (string, bool) {
-	attached = strings.TrimSpace(attached)
-	if attached == "" || strings.ContainsAny(attached, "\\\r\n\x00") || !filepath.IsLocal(attached) {
+// uploadPath checks a path the source reported and returns it in local form. Anything but an
+// image or icon file inside the uploads directory is refused.
+func uploadPath(name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, "\\\r\n\x00") || !filepath.IsLocal(name) {
 		return "", false
 	}
-	switch strings.ToLower(path.Ext(attached)) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".svg":
-		return path.Join("wp-content/uploads", attached), true
+	switch strings.ToLower(path.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".svg", ".bmp",
+		".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".css", ".json":
+		return filepath.Clean(filepath.FromSlash(name)), true
 	}
 	return "", false
 }

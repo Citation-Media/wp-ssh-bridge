@@ -108,6 +108,8 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
   </Step>
   <Step title="File sync">
     rsync mirrors the source WordPress root into your local root with `--delete`, minus the exclusions below. Without rsync on either side, a tar archive is streamed over SSH instead, which cannot delete stale files, and the CLI says so.
+
+    When uploads were left out, the pull then creates [stand-ins](#placeholder-images) for the missing images and downloads the site's logo and small icons.
   </Step>
   <Step title="Import">
     In DDEV mode, `wp-config.php` arrives sanitised, so the import reaches the DDEV database. The local site then goes into maintenance mode and the dump is imported. Maintenance mode stays on until the last step below has finished. Skip it with `--skip-maintenance-mode`. When no WordPress site is installed locally yet, as on a fresh project's first pull, there is nothing to protect and the import runs without it.
@@ -131,8 +133,8 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
   <Step title="Plugin cleanup">
     Plugins on the block list that are actually installed are deactivated and deleted through WP-CLI. Skipped in wp-env projects with mounts, where those directories are your own working tree.
   </Step>
-  <Step title="Placeholder images">
-    When uploads were left out, the pull sets up [placeholders](#placeholder-images) for the missing images and downloads the site's logo.
+  <Step title="Local administrator">
+    A pseudonymized pull leaves no production login that works, so in DDEV and wp-env the CLI creates an administrator with the login `admin` and the password `admin`. `local_admin` sets another account, `none` switches it off, and standalone mode creates one only when it is set. A failure is reported as a warning and does not fail the pull. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull).
   </Step>
   <Step title="Page builder CSS">
     Page builders store generated CSS that still points at the old URLs after an import. The CLI rebuilds or clears it for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
@@ -155,7 +157,7 @@ wp-content/upgrade/                WordPress update staging
 wp-content/updraft/                UpdraftPlus backups
 wp-content/ai1wm-backups/          All-in-One WP Migration backups
 wp-content/languages/wpml/queue/   WPML translation queue
-wp-content/uploads/                unless --clone-images; the site logo and icon still arrive
+wp-content/uploads/                unless --clone-images; the logo and icons still arrive
 *.log                              at any depth in the WordPress tree
 blocked plugin directories         from the block list
 ```
@@ -178,18 +180,29 @@ In DDEV mode, the file sync leaves `wp-config.php` out. The CLI reads the source
 
 ## Placeholder images
 
-Without `--clone-images` the database refers to images your local copy does not have. So that layouts still hold together, the pull writes a small must-use plugin, `wp-content/mu-plugins/wp-ssh-bridge-placeholders.php`, that answers requests for missing images below `wp-content/uploads`:
+Without `--clone-images`, the database refers to images your local copy does not have. So that layouts still hold together, the pull puts a stand-in under the name of every image it leaves out. The database stays exactly as it was pulled.
 
-- Every placeholder has the size the page expects. It comes from the file name, such as `photo-300x200.jpg`, or from the media library, and is 1200 × 800 when neither knows it.
-- It is filled with the site's main color, from Elementor's global colors, the theme's `primary_color`, `accent_color`, or `link_color` setting, or a `primary`, `brand`, or `accent` color in `theme.json`. Without one of these it is gray.
-- It shows the site's logo, or else the site icon, or else the site title. The pull downloads the original files of the logo and icon, so both also appear for real on the local site: requests for their smaller sizes, such as the favicon, get the original.
+Each stand-in is a relative symbolic link to one of a few generated files in `wp-content/uploads/wp-ssh-bridge/`, so even a large media library takes hardly any space. The files match the image they stand in for:
 
-The images are drawn on request and not stored, and the database is not changed. An image that exists locally is always served as it is. A push never sends the plugin, and the next pull with `--clone-images` removes it. If your repository tracks `wp-content/mu-plugins`, add the file to `.gitignore`.
+- **Size.** The pull lists the uploads at the source and reads the first bytes of each original there, not of its smaller sizes, whose names tell. It rounds the sizes by at most 2.5 percent, so similar images share a file. Images wider or higher than 2560 pixels get a smaller stand-in with the same proportions.
+- **Look.** An area in the site's main color with its logo, or else the site icon, or else the site title. The color comes from Elementor's global colors, Automatic.css, the theme style or color palette in Bricks, the theme's `primary_color`, `accent_color`, or `link_color` setting, or a `primary`, `brand`, or `accent` color in `theme.json`. Without one of these it is gray.
+- **Transparency.** An image with transparent areas gets a translucent stand-in, so the background still shows through.
+- **File type.** JPEG, PNG, GIF, and WebP stay what they are. AVIF and BMP images get a PNG under their name, which browsers display as well.
 
-Switch the placeholders off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`; the next pull then removes the plugin too.
+Some files are small and matter for the design, so they arrive for real:
+
+- the site logo and the site icon in all their sizes
+- SVG files of the media library up to 1 MB, and other images of the media library up to 20 KB, such as icons; 50 MB at most in total
+- icon fonts and other web fonts, and Elementor's custom icon sets
+
+Images outside the media library's own directories, such as a plugin's avatars, always get a stand-in. Directories with form uploads and other private files are not even listed.
+
+A file that exists locally is never replaced. Every pull with files renews the stand-ins, and `--clone-images` replaces them with the real images. A push never sends them; see [Uploads after a pull without images](/docs/commands/push#uploads-after-a-pull-without-images).
+
+Switch the stand-ins off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`; the next pull with files then removes them too. A failure to create them is a warning and does not fail the pull.
 
 :::note
-The web server has to pass requests for missing files to WordPress. DDEV does, and so does Apache with the `.htaccess` WordPress writes for pretty permalinks. Code that opens image files directly on disk, such as a PDF generator, still finds them missing.
+The web server has to follow symbolic links. DDEV and wp-env do, and so does nginx by default. Apache needs `Options FollowSymLinks` or `SymLinksIfOwnerMatch`. If your repository tracks `wp-content/uploads`, do not commit the links.
 :::
 
 ## Flags
@@ -205,8 +218,9 @@ The web server has to pass requests for missing files to WordPress. DDEV does, a
 | `--skip-search-replace` | Leave URLs untouched after the import. |
 | `--skip-maintenance-mode` | Do not enable WordPress maintenance mode during the import. |
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the import. |
-| `--skip-placeholders` | Leave images the pull skips missing instead of showing [placeholders](#placeholder-images). |
+| `--skip-placeholders` | Leave images the pull skips missing instead of creating [stand-ins](#placeholder-images). |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Defaults to `database` in DDEV and wp-env and `installation` in standalone mode. |
+| `--local-admin` | Administrator to create in the pseudonymized copy, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. |
 | `--skip-pseudonymize` | Transfer real personal data instead of [pseudonyms](/docs/pseudonymization), after a person types `real data` at a terminal. `--yes` and `--silent` do not answer this, and without a terminal the pull stops. |
 | `--force-scp` | Use the tar-over-SSH transport even when rsync is available. |
 | `--destination`, `--remote-path`, `--remote-tmp-dir` | Override the source for this run. `--destination` takes `user@host[:port]`, an `ssh://` URL, or a `~/.ssh/config` alias. |

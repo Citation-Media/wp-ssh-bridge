@@ -61,7 +61,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     1. Preflight.
     2. `wp db export` of the installation's tables on the source, streamed through the [pseudonymization](/docs/pseudonymization) filter into a local file. With `--skip-pseudonymize` it goes through the remote temp directory instead. Other sites sharing the source database are left out.
     3. Keep the result only once the whole export has passed. With `--skip-pseudonymize`, download the dump and delete it remotely, with the cleanup retried during error handling.
-    4. Sync files with rsync `--delete`, minus the exclusions.
+    4. Sync files with rsync `--delete`, minus the exclusions. Unless uploads were pulled, download the site logo and small icons and create [stand-ins](/docs/commands/pull#placeholder-images) for the other images; failures of this part are warnings only.
     5. In DDEV, read the source's `wp-config.php` over SSH, remove the database settings, replace salts and other secrets, and only then write it locally, so production credentials never reach a file and WP-CLI reaches the DDEV database.
     6. Enable local maintenance mode, when a WordPress site is already installed locally.
     7. Import the dump locally, then delete the local copy of it. After a successful import, remove the local tables the dump did not contain, as `db_reset` sets.
@@ -69,9 +69,8 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     9. Rewrite `wp-config.php` URL constants for the local environment, except in wp-env.
     10. Search-replace URLs and multisite domains, per blog and in the `site` and `blogs` tables.
     11. Deactivate and delete blocked plugins that are actually installed.
-    12. Set up [placeholder images](/docs/commands/pull#placeholder-images) and download the site logo, unless uploads were pulled. Failures are warnings only.
-    13. Rebuild page builder CSS for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi when installed. Failures are warnings only.
-    14. Disable maintenance mode, including after a failed step.
+    12. Rebuild page builder CSS for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi when installed. Failures are warnings only.
+    13. Disable maintenance mode, including after a failed step.
 
     This is the direct `wp-ssh-bridge pull`. A native `ddev pull wp-ssh` lets DDEV import the dump itself, so it runs without maintenance mode and always empties the database first; the prefix, URL, plugin, and page builder steps are the same.
 
@@ -83,7 +82,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     3. Enable maintenance mode on the target for the whole operation, when a WordPress site is already installed there.
     4. Export the local installation's tables with WP-CLI, afresh on every run.
     5. Upload the dump and import it on the target with remote WP-CLI. The target's current URL is captured beforehand when `push_url` is not set.
-    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, the [placeholder image](/docs/commands/pull#placeholder-images) plugin, `.ddev/`, `.git/`, and `.wp-ssh/`.
+    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, `.ddev/`, `.git/`, and `.wp-ssh/`. After a pull without images, [uploads](/docs/commands/push#uploads-after-a-pull-without-images) are sent without the stand-ins and without deleting anything.
     7. Search-replace URLs on the target, including the multisite domain tables.
     8. Rebuild page builder CSS on the target for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi when installed. Failures are warnings only.
     9. Disable maintenance mode, including after a failed step.
@@ -118,6 +117,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
 - A pull never writes to the source host, apart from temporary files that are deleted again.
 - A pull replaces personal data while the export streams in, so no file on either side holds production users, customers, or orders. It stops and keeps nothing when it cannot fully process the dump. A clone keeps real data unless asked otherwise. See [Pseudonymization](/docs/pseudonymization).
 - A push stops before it overwrites a target with pseudonyms, unless `--allow-pseudonymized-push` says otherwise.
+- The [local administrator](/docs/pseudonymization#log-in-after-a-pull) a pull creates never reaches a push target with a working password.
 - In a direct run, maintenance mode wraps every database import into an installed WordPress site, on both sides, and is lifted even when the run fails. A local WordPress root or target without an installed site, such as an empty directory or a new database, has nothing to protect and is imported without it.
 - Remote temporary files and the MariaDB compatibility shim are removed on success and by a cleanup trap on failure.
 - PHP functions a host disables are re-enabled only for the export step's WP-CLI processes that need them, never in the host's PHP configuration.

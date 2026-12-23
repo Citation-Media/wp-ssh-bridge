@@ -194,7 +194,7 @@ This guide takes you from nothing to a working local copy of a live WordPress si
 
 ## Want the media too?
 
-Uploads are skipped by default because they are usually the largest part of a site and rarely needed for development; [placeholders](/docs/commands/pull#placeholder-images) in the right size stand in for the missing images. Include them once, or set `clone_images: true` in the config file to make it permanent:
+Uploads are skipped by default because they are usually the largest part of a site and rarely needed for development; [stand-ins](/docs/commands/pull#placeholder-images) in the right size take the place of the missing images. Include them once, or set `clone_images: true` in the config file to make it permanent:
 
 ```bash
 wp-ssh-bridge pull --silent --clone-images

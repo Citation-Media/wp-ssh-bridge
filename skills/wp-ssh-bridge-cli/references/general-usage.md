@@ -216,11 +216,12 @@ Use these only when the user needs a partial or special operation:
 --skip-files             pull/push database only
 --skip-import            pull only; download DB without importing
 --clone-images           include wp-content/uploads during pull
---skip-placeholders      no placeholder images for uploads left out of a pull (config skip_placeholders)
+--skip-placeholders      no stand-ins for images left out of a pull (config skip_placeholders)
 --skip-search-replace    skip URL replacement
 --skip-maintenance-mode  do not enable WordPress maintenance mode around the import
 --skip-cache-rebuild     skip page builder CSS rebuild (config skip_cache_rebuild, env WP_SSH_SKIP_CACHE_REBUILD)
 --db-reset <mode>        pull and clone: tables to remove after the import when the dump lacks them: database, installation, or none (config db_reset, env WP_SSH_DB_RESET)
+--local-admin <value>    pull only: administrator to create in a pseudonymized copy, login:password or none; default admin:admin in DDEV and wp-env, none in standalone (config local_admin, env WP_SSH_LOCAL_ADMIN)
 --force-scp              use the tar-over-SSH transport even when rsync exists
 --yes, -y                skip the confirmation prompt of a direct DDEV run
 --silent                 no prompts; take every value from config, environment, and flags

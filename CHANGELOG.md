@@ -6,8 +6,14 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ### Added
 
-- Show placeholder images for the uploads a pull leaves out, so layouts hold together without `--clone-images`. A small must-use plugin in the local copy answers requests for missing images in exactly the size the page expects, in the site's main color with its logo, or the site title when there is none. The pull downloads the original files of the logo and the site icon for this; the database stays unchanged and no other images are stored. A push never sends the plugin, and a pull with `--clone-images` removes it. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
+- Put stand-ins in the place of the images a pull leaves out, so layouts hold together without `--clone-images`. Each one is a link under the original name to a generated image in the right size and file type, in the site's main color with its logo, so the database stays unchanged and a large media library takes hardly any space. The site logo, the site icon, small images, SVGs, and icon fonts arrive for real. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
+- After such a pull, a push sends only the uploads that really exist locally and deletes none on the target.
+- Log in right after a pseudonymized pull. In DDEV and wp-env, a pull now creates a local administrator with the login `admin` and the password `admin`, because no production login works in a pseudonymized copy; on multisite it is a super admin. Choose another account with `local_admin: "login:password"`, `--local-admin`, or `WP_SSH_LOCAL_ADMIN`, or switch it off with `none`. Standalone mode creates one only when you set it, since the directory may belong to a reachable server. A clone and a pull of real data never create it, and a push locks its password. See [Log in after a pull](https://wp-ssh-bridge.citation.media/docs/pseudonymization#log-in-after-a-pull).
 - Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
+
+### Changed
+
+- Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
 
 ## [0.10.0] - 2026-11-05
 

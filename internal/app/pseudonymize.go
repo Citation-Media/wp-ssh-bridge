@@ -240,6 +240,9 @@ func buildPseudonymizeSpec(cfg Config) (pseudonymizeSpec, error) {
 	}, nil
 }
 
+// privateUploadDirectories hold backups and files of visitors and customers.
+var privateUploadDirectories = []string{"backupbuddy_backups", "gravity_forms", "wpforms", "wc-logs", "woocommerce_uploads", "wp-personal-data-exports"}
+
 // pseudonymizedFileExcludes keeps files with personal data out of a pseudonymized pull,
 // which would be pointless if they travelled next to the clean database. Plugin logs are
 // already covered by the *.log rule.
@@ -253,7 +256,7 @@ func pseudonymizedFileExcludes() []string {
 		"wp-content/backups-dup-pro/",
 		"wp-content/wpvividbackups/",
 	}
-	for _, directory := range []string{"backupbuddy_backups", "gravity_forms", "wpforms", "wc-logs", "woocommerce_uploads", "wp-personal-data-exports"} {
+	for _, directory := range privateUploadDirectories {
 		excludes = append(excludes, "wp-content/uploads/"+directory+"/", "wp-content/uploads/sites/*/"+directory+"/")
 	}
 	return excludes
@@ -346,23 +349,14 @@ func (a *App) refusePseudonymizedPush(ctx context.Context, root string, cfg Conf
 	if cfg.AllowPseudonymizedPush {
 		return nil
 	}
-	// db query needs no working WordPress, so a site that fails to load cannot pass as a
-	// database without the marker. Without a readable prefix, the option is all there is.
-	var output string
-	var err error
-	if prefix := a.localTablePrefix(ctx, root, cfg); prefix != "" {
-		output, err = a.wpOutputSilent(ctx, root, cfg, "db", "query", "SELECT option_value FROM `"+prefix+"options` WHERE option_name = '"+pseudonymizedOption+"'", "--skip-column-names")
-		if err != nil {
-			return fmt.Errorf("could not check whether the local database holds pseudonyms, so the push stops: %w; pass --allow-pseudonymized-push when the target's data may be overwritten", err)
-		}
-	} else if output, err = a.wpOutputSilent(ctx, root, cfg, "option", "get", pseudonymizedOption); err != nil {
+	marker, err := a.localOption(ctx, root, cfg, pseudonymizedOption)
+	if err != nil {
+		return fmt.Errorf("could not check whether the local database holds pseudonyms, so the push stops: %w; pass --allow-pseudonymized-push when the target's data may be overwritten", err)
+	}
+	if !pseudonymizedMarkerValue.MatchString(marker) {
 		return nil
 	}
-	lines := nonEmptyLines(output)
-	if len(lines) == 0 || !pseudonymizedMarkerValue.MatchString(lines[len(lines)-1]) {
-		return nil
-	}
-	return fmt.Errorf("the local database holds pseudonyms from a pull on %s, and pushing it would replace the target's real users, customers, and orders; use --skip-db to push files only, or --allow-pseudonymized-push when the target's data may be overwritten", lines[len(lines)-1])
+	return fmt.Errorf("the local database holds pseudonyms from a pull on %s, and pushing it would replace the target's real users, customers, and orders; use --skip-db to push files only, or --allow-pseudonymized-push when the target's data may be overwritten", marker)
 }
 
 func nonEmptyLines(output string) []string {

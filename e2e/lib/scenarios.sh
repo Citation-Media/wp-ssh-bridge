@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-placeholders pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
+SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -21,7 +21,8 @@ BLOCKED_SAMPLE=$(grep -v -e '^#' -e '^$' "$E2E_DIR/host/fixtures/blocked-plugins
 describe_scenario() {
     case "$1" in
         pull) echo "standalone pull: prefix alignment, installation-only export, table cleanup, URLs, blocked plugins, uploads" ;;
-        pull-placeholders) echo "images left out get placeholders, the logo arrives, a push leaves the plugin out" ;;
+        pull-placeholders) echo "images left out get stand-ins, the logo and icons arrive, a push sends neither links nor deletions" ;;
+        pull-placeholders-multisite) echo "the same in a subsite of a network" ;;
         pull-db-reset-none) echo "db_reset none keeps the old local installation's tables" ;;
         pull-legacy) echo "pull through a host without rsync, with exec() disabled and legacy MariaDB names" ;;
         page-builders) echo "cache rebuild runs, a failing builder only warns, --skip-cache-rebuild skips it" ;;
@@ -41,6 +42,8 @@ describe_scenario() {
         pseudonymize-fails-closed) echo "a failing filter leaves nothing behind, on this machine or on the source" ;;
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
+        local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
+        local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
         ddev-pull) echo "direct pull into a DDEV project: tables, URLs, blocked plugins, cache rebuild" ;;
         ddev-native-pull) echo "ddev pull wp-ssh through the generated provider: the same checks" ;;
@@ -238,61 +241,68 @@ scenario_pull() {
     expect_path workstation /work/public/wp-content/mu-plugins/wpsb-e2e-page-builders.php
 }
 
-# Requests a path below the workstation's uploads through a real web server.
-workstation_upload() { # path
-    # shellcheck disable=SC2016 # expanded inside the container
-    in_machine workstation sh -c '
-        cat > /tmp/wpsb-router.php <<"PHP"
-<?php
-if ( is_file( $_SERVER["DOCUMENT_ROOT"] . strtok( $_SERVER["REQUEST_URI"], "?" ) ) ) {
-    return false;
-}
-require $_SERVER["DOCUMENT_ROOT"] . "/index.php";
-PHP
-        php -S 127.0.0.1:8099 -t /work/public /tmp/wpsb-router.php > /dev/null 2>&1 &
-        server=$!
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            curl -s -o /dev/null http://127.0.0.1:8099/license.txt && break
-            sleep 1
-        done
-        curl -s "http://127.0.0.1:8099/wp-content/uploads/$1"
-        kill "$server"
-    ' sh "$1"
+# What a file in the media library is: real, a link with the size of its image, or missing.
+media_file() { # machine uploads-directory name
+    # shellcheck disable=SC2016 # expanded by the machine's shell
+    in_machine "$1" sh -c 'cd "$1" || exit
+        if [ -h "$2" ]; then php -r "\$size = getimagesize(\$argv[1]); echo \"link to \$size[0]x\$size[1]\";" "$2"
+        elif [ -f "$2" ]; then echo real; else echo missing; fi' sh "$2" "$3"
 }
 
 scenario_pull_placeholders() {
     seed source workstation target-site
-    local status=0 photo logo icon svg plugin=wp-content/mu-plugins/wp-ssh-bridge-placeholders.php
+    local status=0 uploads=wp-content/uploads
+    local library=/work/public/$uploads/2026/09 target=/var/www/site/$uploads/2026/09
     pull_workstation || status=$?
     expect_ok "pull succeeds" "$status"
-    photo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%photo%'")
-    logo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%logo%'")
-    icon=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%icon%'")
-    expect_path workstation "/work/public/$plugin"
-    expect_path workstation "/work/public/wp-content/uploads/$logo"
-    expect_path workstation "/work/public/wp-content/uploads/$icon"
-    expect_eq "a smaller size of the logo shows the real logo" \
-        "$(workstation_upload "${logo%-scaled.png}-300x100.png" | grep -ac PNG)" 1
-    expect_eq "the 32 pixel favicon shows the real site icon" \
-        "$(workstation_upload "${icon%.png}-32x32.png" | grep -ac PNG)" 1
-    expect_no_path workstation "/work/public/wp-content/uploads/$photo"
+    expect_eq "a photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "so does a smaller size of it" "$(media_file workstation "$library" wpsb-photo-300x169.png)" "link to 300x170"
+    local name
+    for name in wpsb-logo.png wpsb-logo-300x169.png wpsb-icon.png wpsb-small.png wpsb-font.woff2; do
+        expect_eq "$name arrives" "$(media_file workstation "$library" "$name")" real
+    done
+    expect_eq "the database is unchanged" "$(sql workstation "SELECT COUNT(*) FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value = '2026/09/wpsb-photo.png'")" 1
+    status=0
+    pull_workstation || status=$?
+    expect_ok "a second pull succeeds" "$status"
+    expect_eq "the photo still has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
 
-    svg=$(workstation_upload "${photo%.png}-300x200.png")
-    case "$svg" in
-        "<svg "*'width="300" height="200"'*"data:image/png;base64,"*) pass "a missing image is answered in its size, with the logo" ;;
-        *) fail "a missing image is answered in its size, with the logo" "got: $(printf '%.200s' "$svg")" ;;
-    esac
+    # The target has the photo, an image this copy does not know, and nothing of the new one.
+    local transport
+    for transport in "" --force-scp; do
+        in_machine target sh -c "mkdir -p $target && cd $target && printf photo > wpsb-photo.png && printf x > only-here.png && rm -f new.png"
+        in_machine workstation sh -c "printf new > $library/new.png"
+        status=0
+        cli workstation /work push --silent --skip-db $transport || status=$?
+        expect_ok "file push succeeds $transport" "$status"
+        expect_eq "the target keeps its photo" "$(in_machine target cat "$target/wpsb-photo.png")" photo
+        expect_path target "$target/only-here.png"
+        expect_eq "a new image reaches the target" "$(in_machine target cat "$target/new.png")" new
+        expect_eq "no link reaches the target" "$(in_machine target find "/var/www/site/$uploads" -type l)" ""
+        expect_no_path target "/var/www/site/$uploads/wp-ssh-bridge"
+    done
+
+    in_machine workstation sh -c "cd /work/public && wp --quiet post delete --force \$(wp post list --post_type=attachment --title=photo --field=ID)" > /dev/null 2>&1
+    expect_eq "WordPress deletes a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" missing
+    expect_eq "but not the image it links to" \
+        "$(in_machine workstation sh -c "ls /work/public/$uploads/wp-ssh-bridge | grep -c '^1600x900-[123].png$'")" 1
 
     status=0
-    cli workstation /work push --silent --skip-db || status=$?
-    expect_ok "file push succeeds" "$status"
-    expect_no_path target "/var/www/site/$plugin"
-
-    status=0
+    pull_workstation || status=$?
     pull_workstation --clone-images || status=$?
     expect_ok "pull with uploads succeeds" "$status"
-    expect_no_path workstation "/work/public/$plugin"
-    expect_path workstation "/work/public/wp-content/uploads/$photo"
+    expect_eq "the real photo is back" "$(media_file workstation "$library" wpsb-photo.png)" real
+    expect_no_path workstation "/work/public/$uploads/wp-ssh-bridge"
+}
+
+scenario_pull_placeholders_multisite() {
+    seed source-multisite workstation
+    in_machine workstation wp --path=/work/public --quiet config set MULTISITE true --raw
+    local status=0 library=/work/public/wp-content/uploads/sites/2/2026/09
+    pull_workstation --db-reset none || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_eq "a subsite's photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "a subsite's logo arrives" "$(media_file workstation "$library" wpsb-logo.png)" real
 }
 
 scenario_pull_db_reset_none() {
@@ -742,6 +752,62 @@ scenario_pseudonymize_clone() {
         "$(sql target "SELECT COUNT(*) FROM abc_users WHERE user_pass = '!pseudonymized'")" 0
 }
 
+# Whether WordPress accepts a login; prints 0 when it does.
+login_status() { # site login password
+    site_wp "$1" user check-password "$2" "$3" > /dev/null 2>&1 && echo 0 || echo "$?"
+}
+
+scenario_local_admin() {
+    seed source workstation target-config
+    local status=0
+    pull_workstation --skip-files || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_eq "standalone mode creates no account by default" \
+        "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'admin'")" 0
+
+    status=0
+    pull_workstation --local-admin admin:admin || status=$?
+    expect_ok "pull with --local-admin succeeds" "$status"
+    expect_output "Local administrator admin created"
+    expect_eq "WordPress accepts admin / admin" "$(login_status workstation admin admin)" 0
+    expect_eq "the account is an administrator" "$(site_wp workstation user get admin --field=roles)" administrator
+    expect_eq "the source's account keeps its pseudonym" \
+        "$(sql workstation "SELECT user_login FROM abc_users WHERE ID = 1")" user-1
+
+    status=0
+    cli workstation /work push --silent --allow-pseudonymized-push || status=$?
+    expect_ok "push of the pseudonymized copy succeeds" "$status"
+    expect_eq "the account's password is locked on the target" \
+        "$(sql target "SELECT user_pass FROM abc_users WHERE user_login = 'admin'")" '!pseudonymized'
+    expect_eq "WordPress on the target rejects admin / admin" "$(login_status target admin admin)" 1
+    expect_eq "the target carries no local administrator option" "$(option target abc_ wp_ssh_bridge_local_admin)" ""
+    expect_eq "the local login still works" "$(login_status workstation admin admin)" 0
+
+    printf 'pseudonymize_keep_user_ids: "1"\n' | in_machine workstation sh -c 'cat >> /work/.wp-ssh.yaml'
+    status=0
+    pull_workstation --skip-files --local-admin admin:admin || status=$?
+    expect_ok "pull with a kept account of the same name succeeds" "$status"
+    expect_output "an account named admin already exists"
+    expect_eq "the kept account keeps its password" "$(login_status workstation admin wpsb-e2e-admin)" 0
+
+    status=0
+    pull_workstation_real --skip-files --local-admin dev:dev || status=$?
+    expect_ok "pull of real data succeeds" "$status"
+    expect_eq "real data gets no local administrator" \
+        "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'dev'")" 0
+}
+
+scenario_local_admin_multisite() {
+    seed source-multisite workstation
+    in_machine workstation wp --path=/work/public --quiet config set MULTISITE true --raw
+    local status=0
+    pull_workstation --skip-files --db-reset none --local-admin admin:admin || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_output "Local administrator admin created"
+    expect_eq "the account is a super admin" \
+        "$(sql workstation "SELECT meta_value FROM abc_sitemeta WHERE meta_key = 'site_admins'" | grep -c '"admin"')" 1
+}
+
 # The checks a pull into a DDEV or wp-env project must pass: installation-only
 # export, the database emptied of everything else (db_reset database), URLs
 # moved to the project, the blocked plugin kept out, the cache rebuilt.
@@ -755,9 +821,12 @@ expect_project_pull() { # project wordpress-root local-url
     expect_eq "home in the database is the project URL" "$(option "$1" abc_ home)" "$3"
     expect_eq "no source URL left in options and posts" "$(url_rows "$1" abc_ source.wpsb.test)" 0
     expect_eq "users arrive pseudonymized" "$(sql "$1" "SELECT user_email FROM abc_users WHERE ID = 1")" user-1@example.invalid
+    expect_eq "WordPress accepts admin / admin" "$(login_status "$1" admin admin)" 0
     expect_blocked_plugins_cleaned "$1" local "$2"
     expect_path local "$2/wp-content/mu-plugins/wpsb-e2e-page-builders.php"
     expect_set "Elementor stand-in ran" "$(option "$1" abc_ wpsb_e2e_elementor_flushed)"
+    expect_eq "the web server follows the link to a stand-in" \
+        "$(curl --silent --insecure --location "$3/wp-content/uploads/2026/09/wpsb-photo.png" | head -c 24 | od -An -tu1 -j16 | tr -s ' ')" " 0 0 6 64 0 0 3 132"
 }
 
 scenario_ddev_pull() {

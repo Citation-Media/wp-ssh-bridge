@@ -54,11 +54,12 @@ push_url: "https://staging.example.com"        # strongly recommended
 local_wp_path: "."                             # relative to the project root
 local_url: "https://example.ddev.site"         # only to override what is detected
 clone_images: false                            # include wp-content/uploads on pull
-skip_placeholders: false                       # no placeholders for images left out of a pull
+skip_placeholders: false                       # no stand-ins for images left out of a pull
 skip_search_replace: false
 skip_cache_rebuild: false                      # page builder CSS after pull, clone, push
 db_reset: "installation"                       # optional: database, installation, or none
 skip_pseudonymize: false                       # true pulls real personal data, after a typed confirmation
+local_admin: "admin:admin"                     # optional: login after a pseudonymized pull, or none
 pseudonymize_keep_user_ids: "1"                # optional: accounts to leave untouched
 pseudonymize_keep_fields: "catalog.code"       # optional: columns and meta keys to protect
 pseudonymize_keep_text: "Paul Smith"           # optional: values to leave alone in free text
@@ -118,7 +119,7 @@ Never put `clone_db_password` in a committed config file, and never put private 
 | `local_wp_path` | `WP_SSH_LOCAL_WP_PATH` or `WP_SSH_PULL_LOCAL_WP_PATH` | Local WordPress root, relative to the project. Set it when WordPress lives in `web`, `public`, or similar. |
 | `local_url` | `WP_SSH_PULL_LOCAL_URL` | Local URL for the post-pull search-replace. Only needed to override the detected value. For `clone`, the target site URL; without it or a pull domain mapping, the clone keeps the source URL. |
 | `clone_images` | `WP_SSH_PULL_CLONE_IMAGES` | Include `wp-content/uploads` during a pull. Defaults to `false`. |
-| `skip_placeholders` | `WP_SSH_SKIP_PLACEHOLDERS` | Leave images a pull skips missing instead of showing [placeholders](/docs/commands/pull#placeholder-images). |
+| `skip_placeholders` | `WP_SSH_SKIP_PLACEHOLDERS` | Leave images a pull skips missing instead of creating [stand-ins](/docs/commands/pull#placeholder-images). |
 | `skip_search_replace` | `WP_SSH_PULL_SKIP_SEARCH_REPLACE`, `WP_SSH_PUSH_SKIP_SEARCH_REPLACE` | Skip URL replacement after a pull or push. |
 | `skip_cache_rebuild` | `WP_SSH_SKIP_CACHE_REBUILD` | Skip rebuilding Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi CSS after a pull, clone, or push. |
 | `db_reset` | `WP_SSH_DB_RESET` | Which tables a pull or clone removes after the import when the imported database does not contain them: `database` (every such table in the database), `installation` (only the tables of the installation the `wp-config.php` described), or `none` (keep them and report). A pull defaults to `database` in DDEV and wp-env and to `installation` in standalone mode; a clone defaults to `installation`. A native `ddev pull` always empties the database. Details in [Pull](/docs/commands/pull#what-happens-in-order) and [Clone](/docs/commands/clone#replacing-an-existing-installation). |
@@ -150,6 +151,7 @@ See [Pseudonymization](/docs/pseudonymization) for what these do.
 | --- | --- | --- |
 | `skip_pseudonymize` | `WP_SSH_SKIP_PSEUDONYMIZE` | Pull real personal data, after a person types `real data` at a terminal. |
 | `pseudonymize_email_domain` | `WP_SSH_PSEUDONYMIZE_EMAIL_DOMAIN` | Domain of the pseudonymous addresses. Defaults to `example.invalid`. |
+| `local_admin` | `WP_SSH_LOCAL_ADMIN` | Administrator a pseudonymized pull creates, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull). |
 | `pseudonymize_keep_user_ids` | `WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS` | Comma-separated user IDs to leave untouched. |
 | `pseudonymize_keep_fields` | `WP_SSH_PSEUDONYMIZE_KEEP_FIELDS` | Comma-separated `table.column` or `table.meta_key` that only the email scan may touch, for [what the site needs as it is](/docs/pseudonymization#what-stays-on-purpose). |
 | `pseudonymize_keep_text` | `WP_SSH_PSEUDONYMIZE_KEEP_TEXT` | Comma-separated values to leave alone, such as a brand or a hotline. Email addresses are not allowed. |
@@ -397,7 +399,7 @@ wp-ssh-bridge plugins remove
 | `--local-wp-path` | `local_wp_path` | Local WordPress root, relative to the project root or absolute. |
 | `--local-url` | `local_url` | Local URL for the search-replace, or the target URL of a clone. |
 | `--clone-images` | `clone_images` | Include `wp-content/uploads` during a pull. |
-| `--skip-placeholders` | `skip_placeholders` | Pull only. Leave images the pull skips missing instead of showing [placeholders](/docs/commands/pull#placeholder-images). |
+| `--skip-placeholders` | `skip_placeholders` | Pull only. Leave images the pull skips missing instead of creating [stand-ins](/docs/commands/pull#placeholder-images). |
 | `--skip-search-replace` | `skip_search_replace` | Leave URLs untouched after the import. |
 | `--plugin-remove-file` | `plugin_remove_file` | Project-specific plugin block list, added to the built-in defaults. |
 
@@ -424,6 +426,7 @@ wp-ssh-bridge plugins remove
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the database transfer. Also `skip_cache_rebuild` and `WP_SSH_SKIP_CACHE_REBUILD`. |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Pull and clone. Also `db_reset` and `WP_SSH_DB_RESET`. |
 | `--skip-pseudonymize` | Pull only. Transfer real personal data instead of pseudonyms, after a person types `real data` at a terminal. |
+| `--local-admin` | Pull only. Administrator to create in a pseudonymized copy, as `login:password`, or `none`. Also `local_admin` and `WP_SSH_LOCAL_ADMIN`. |
 | `--allow-pseudonymized-push` | Push only. Overwrite the target although the local database holds pseudonyms. |
 | `--force-scp` | Use tar over SSH even when rsync is available. |
 

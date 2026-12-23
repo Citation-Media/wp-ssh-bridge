@@ -6,7 +6,7 @@ sidebar:
   icon: download
 ---
 
-`wp-ssh-bridge` is a single static binary for macOS and Linux on Intel and ARM. There are no runtime dependencies beyond the tools it drives: `ssh`, `rsync` when available, and WP-CLI.
+`wp-ssh-bridge` is a single static binary for macOS 13 or newer and Linux, on Intel and ARM. There are no runtime dependencies beyond the tools it drives: `ssh`, `rsync` when available, and WP-CLI.
 
 ## npm
 
@@ -168,7 +168,7 @@ New releases are announced in the [changelog](/changelog), which also publishes 
 
 ## Building from source
 
-The source repository is public on GitHub. With Go 1.24 or newer, build the latest release into your Go `bin` directory:
+The source repository is public on GitHub. With Go 1.25 or newer, build the latest release into your Go `bin` directory:
 
 ```bash
 go install github.com/Citation-Media/wp-ssh-bridge/cmd/wp-ssh-bridge@latest

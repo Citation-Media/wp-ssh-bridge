@@ -47,6 +47,9 @@ func (a *App) dbPush(ctx context.Context, projectRoot string, cfg Config, useSCP
 	if err := a.ensureLocalDBDump(ctx, projectRoot, cfg, localDump); err != nil {
 		return err
 	}
+	if err := a.lockLocalAdminInDump(ctx, projectRoot, cfg, localDump); err != nil {
+		return err
+	}
 
 	remoteTmp := trimTrailingSlash(defaultString(target.RemoteTmpDir, "/tmp"))
 	projectName := firstNonEmpty(os.Getenv("DDEV_PROJECT"), filepath.Base(projectRoot), "wordpress")
@@ -121,7 +124,12 @@ func (a *App) filesPush(ctx context.Context, projectRoot string, cfg Config, use
 		return err
 	}
 
+	placeholders := placeholdersExist(source)
 	args := append(rsyncArchiveArgs(), "--delete", "--safe-links")
+	if placeholders {
+		// Leaving the directory out also keeps the target's images from being deleted.
+		args = append(args, "--exclude=/"+uploadsDirectory+"/")
+	}
 	for _, exclude := range buildPushRsyncExcludes() {
 		args = append(args, "--exclude="+exclude)
 	}
@@ -133,9 +141,38 @@ func (a *App) filesPush(ctx context.Context, projectRoot string, cfg Config, use
 			args = append(args, "--filter=P "+rule+"**")
 		}
 	}
-	args = append(args, "-e", a.sshCommandString(target), source+"/", sshTarget(target)+":"+trimTrailingSlash(target.RemotePath)+"/")
-	return a.runStep("Syncing WordPress files to push target", "Push target files synced", func() error {
-		return a.runExternal(ctx, projectRoot, "rsync", args...)
+	transfer := []string{"-e", a.sshCommandString(target), source + "/", sshTarget(target) + ":" + trimTrailingSlash(target.RemotePath) + "/"}
+	if err := a.runStep("Syncing WordPress files to push target", "Push target files synced", func() error {
+		return a.runExternal(ctx, projectRoot, "rsync", append(args, transfer...)...)
+	}); err != nil || !placeholders {
+		return err
+	}
+	return a.pushRealUploads(projectRoot, source, func(list string) error {
+		args := append(rsyncArchiveArgs(), "--safe-links", "--from0", "--files-from="+list)
+		return a.runExternal(ctx, projectRoot, "rsync", append(args, transfer...)...)
+	})
+}
+
+// pushRealUploads sends the uploads of a copy in which placeholders stand in for the
+// images the pull left out. Only files that exist here are sent, and nothing is deleted:
+// the target has images this copy knows by name only. send gets the path of a list of files
+// relative to the WordPress root, separated by null bytes.
+func (a *App) pushRealUploads(projectRoot string, wpRoot string, send func(list string) error) error {
+	files, err := realUploads(wpRoot)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	directory := downloadsDir(projectRoot)
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return err
+	}
+	list := filepath.Join(directory, "uploads.list")
+	if err := os.WriteFile(list, []byte(strings.Join(files, "\x00")+"\x00"), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(list)
+	return a.runStep("Syncing uploads without placeholder images", "Uploads synced without placeholder images", func() error {
+		return send(list)
 	})
 }
 
@@ -156,7 +193,11 @@ func (a *App) filesPushTar(ctx context.Context, projectRoot string, cfg Config) 
 		return err
 	}
 
+	placeholders := placeholdersExist(source)
 	localTarArgs := []string{"-czf", "-"}
+	if placeholders {
+		localTarArgs = append(localTarArgs, "--exclude=./"+uploadsDirectory)
+	}
 	for _, p := range buildTarExcludeArgs(buildPushRsyncExcludes()) {
 		localTarArgs = append(localTarArgs, p)
 	}
@@ -165,8 +206,13 @@ func (a *App) filesPushTar(ctx context.Context, projectRoot string, cfg Config) 
 	remoteCmd := "tar -xzf - -C " + shellQuote(trimTrailingSlash(target.RemotePath))
 
 	a.UI.Warning("scp/tar transport: stale remote files not removed (no --delete equivalent)")
-	return a.runStep("Syncing WordPress files to push target", "Push target files synced", func() error {
+	if err := a.runStep("Syncing WordPress files to push target", "Push target files synced", func() error {
 		return a.tarPipeToRemote(ctx, projectRoot, target, localTarArgs, remoteCmd)
+	}); err != nil || !placeholders {
+		return err
+	}
+	return a.pushRealUploads(projectRoot, source, func(list string) error {
+		return a.tarPipeToRemote(ctx, projectRoot, target, []string{"-czf", "-", "-C", source, "--null", "-T", list}, remoteCmd)
 	})
 }
 
@@ -273,7 +319,6 @@ func buildPushRsyncExcludes() []string {
 		".wp-ssh/",
 		"wp-config.php",
 		"wp-config-ddev.php",
-		placeholderPluginPath,
 	}
 }
 
