@@ -97,7 +97,7 @@ Common flags:
   --skip-search-replace      Leave URLs untouched after the import
   --project-root string      Project root (default: detected from the working directory)
   --yes, -y                  Skip the confirmation prompt of a direct DDEV run
-  --clone-images             Include wp-content/uploads
+  --clone-images             Include wp-content/uploads in a pull; let a push delete uploads missing locally
   --skip-db                  Pull/push files only
   --skip-files               Pull/push database only
   --skip-import              Pull only; download the database without importing it
@@ -1049,7 +1049,7 @@ func parseConfigCommand(name string, args []string, stderr io.Writer) (configOpt
 	fs.StringVar(&opts.PushRemoteTmpDir, "push-remote-tmp-dir", "", "push target temporary directory")
 	fs.StringVar(&opts.PushURL, "push-url", "", "push target public WordPress URL")
 	fs.StringVar(&opts.LocalWPPath, "local-wp-path", "", "local WordPress root, relative to the project root or absolute")
-	fs.BoolVar(&opts.CloneImages, "clone-images", false, "include wp-content/uploads")
+	fs.BoolVar(&opts.CloneImages, "clone-images", false, "include wp-content/uploads in a pull; let a push delete uploads missing locally")
 	fs.StringVar(&opts.PluginRemoveFile, "plugin-remove-file", "", "plugin block list path")
 	fs.StringVar(&opts.LocalURL, "local-url", "", "local URL for search-replace")
 	fs.StringVar(&opts.Integration, "integration", "", "pin the runtime: ddev, wp-env, or standalone")

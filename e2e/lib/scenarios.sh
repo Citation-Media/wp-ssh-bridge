@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
+SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -40,6 +40,7 @@ describe_scenario() {
         pseudonymize-fails-closed) echo "a failing filter leaves nothing behind, on this machine or on the source" ;;
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
+        push-keeps-uploads) echo "a file push keeps uploads a pull left out, and mirrors them with --clone-images" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
         ddev-pull) echo "direct pull into a DDEV project: tables, URLs, blocked plugins, cache rebuild" ;;
         ddev-native-pull) echo "ddev pull wp-ssh through the generated provider: the same checks" ;;
@@ -316,6 +317,34 @@ scenario_push_keeps_pull_omissions() {
     expect_path target "$site/$uploads/product.zip"
     expect_path target "$site/$uploads/new.zip"
     expect_no_path target "$site/stale.txt"
+}
+
+scenario_push_keeps_uploads() {
+    seed source workstation target-site
+    local site=/var/www/site uploads=wp-content/uploads/2026/09
+    in_machine target sh -c "cd $site && mkdir -p $uploads && printf x > $uploads/target.jpg && printf x > stale.txt"
+    local status=0
+    pull_workstation || status=$?
+    expect_ok "pull without uploads succeeds" "$status"
+    expect_no_path workstation /work/public/$uploads/wpsb-e2e.txt
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push without local uploads succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_no_path target "$site/stale.txt"
+
+    in_machine workstation sh -c "mkdir -p /work/public/$uploads && printf y > /work/public/$uploads/new.jpg"
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push with a new upload succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
+
+    status=0
+    cli workstation /work push --silent --skip-db --clone-images || status=$?
+    expect_ok "file push with --clone-images succeeds" "$status"
+    expect_no_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
 }
 
 scenario_push_prefix_mismatch() {

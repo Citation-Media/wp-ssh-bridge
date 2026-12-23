@@ -123,6 +123,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
 - Exports cover only the WordPress installation's tables: on the source for a pull or clone, locally for a direct push. Other sites sharing the database never travel along. Another WordPress installation, even one whose prefix starts with the same characters, such as `wp_shop_` next to `wp_`, is recognised by its own `options` and `users` tables. When the prefix or the table list cannot be read, the whole database is exported, unless the export is pseudonymized, which then stops instead.
 - After a successful import, a pull removes the local tables the pulled database does not contain: by default every such table in DDEV and wp-env, and only the local installation's in standalone mode. `db_reset` changes that; see [Pull](/docs/commands/pull#what-happens-in-order).
 - A push stops before maintenance mode and the upload when the target's `$table_prefix` differs from the local one.
+- A push deletes nothing in the target's `wp-content/uploads` unless `clone_images` is on, because a pull leaves uploads out by default.
 - `wp-config.php` is never pushed, so a target keeps its own credentials.
 - Push is rejected in wp-env projects, where the local tree would erase the target's plugins and uploads.
 - Clone is rejected in DDEV and wp-env projects, where the import would land in a container database.
