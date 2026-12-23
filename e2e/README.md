@@ -58,6 +58,8 @@ Every pull scenario checks the blocked-plugin cleanup:
 
 The `pseudonymize-*` scenarios run the real WooCommerce and Easy Digital Downloads, pinned in `host/Dockerfile`. `host/fixtures/shop-data.php` fills them through their own APIs with customers whose personal data all carries `canary`, sits in `203.0.113.0/24`, or uses `realmail.test`, plus phone numbers, an IBAN, and a card number in plugin tables without a rule. A scenario first proves the source holds that data in each table, then searches the real dump of the receiving database for it, and finally checks through the plugins' own APIs that the shop still works.
 
+The `multisite-*` scenarios move the network of `source-network`, once with rsync and once with `--force-scp`, and check every site by itself: its URL in the network tables and in its own data, what it answers over HTTP, its uploads, and its page builder CSS.
+
 Scenarios come in three suites:
 
 - `containers`: the default; needs only Docker
@@ -73,10 +75,13 @@ Seed a machine by hand with `e2e/wpsb-e2e seed <machine>`. The machines are:
 - `source`
 - `source-shop`: the source plus WooCommerce, EDD, and customers; `SEED_ORDERS=legacy` keeps orders in `posts` and `postmeta` instead of HPOS with sync
 - `source-multisite`: the source converted to a multisite network
+- `source-network`: that network with five sites: two in subdirectories, one on a subdomain, and one on its own domain, each with data that names its URL
 - `target`: empty directory and database
 - `target-config`: core and `wp-config.php` only, as the migration guide prepares a new host
 - `target-site`: an installed site, with the prefix from `SEED_PREFIX`
+- `target-network`: an installed network whose sites have uploads of their own
 - `workstation`
+- `workstation-network`: the workstation with the network constants in `wp-config.php` and a domain mapping for the site on its own domain
 
 Look around with:
 

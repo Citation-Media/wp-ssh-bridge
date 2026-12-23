@@ -286,7 +286,7 @@ func buildPushRsyncExcludes() []string {
 		".wp-ssh/",
 		// WordPress keeps maintenance mode in this file. Mirroring it away would open the
 		// target to visitors while its database still holds the local URLs.
-		".maintenance",
+		maintenanceFile,
 		"wp-config.php",
 		"wp-config-ddev.php",
 	}

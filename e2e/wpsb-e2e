@@ -147,11 +147,14 @@ seed() {
             source) log "Seeding the source (shared with legacy)"; in_machine source wpsb-seed source ;;
             source-shop) log "Seeding the source with WooCommerce, EDD, and customers (${SEED_ORDERS:-both})"; in_machine source wpsb-seed source-shop "${SEED_ORDERS:-both}" ;;
             source-multisite) log "Seeding the source as a multisite network"; in_machine source wpsb-seed source-multisite ;;
+            source-network) log "Seeding the source as a network of five sites"; in_machine source wpsb-seed source-network ;;
             target) log "Emptying the target"; in_machine target wpsb-seed target ;;
             target-config) log "Preparing the target as a new host (core and wp-config.php, no site)"; in_machine target wpsb-seed target-config "${SEED_PREFIX:-abc_}" ;;
             target-site) log "Installing a site on the target"; in_machine target wpsb-seed target-site "${SEED_PREFIX:-wp_}" ;;
+            target-network) log "Installing a multisite network on the target"; in_machine target wpsb-seed target-network ;;
             workstation) log "Seeding the workstation"; in_machine workstation wpsb-seed workstation ;;
-            *) die "unknown machine: $machine (source, source-shop, source-multisite, target, target-config, target-site, workstation)" ;;
+            workstation-network) log "Seeding the workstation for a network"; in_machine workstation wpsb-seed workstation-network ;;
+            *) die "unknown machine: $machine (source, source-shop, source-multisite, source-network, target, target-config, target-site, target-network, workstation, workstation-network)" ;;
         esac
     done
 }

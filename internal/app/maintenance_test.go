@@ -6,8 +6,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEnableRemoteMaintenanceModeCallsActivate(t *testing.T) {
@@ -157,6 +160,91 @@ exit 1
 
 	if !strings.Contains(stderr.String(), "Could not disable local maintenance mode") {
 		t.Errorf("expected warning in stderr:\n%s", stderr.String())
+	}
+}
+
+// unresolvableNetworkFakeWP answers like WP-CLI on a multisite whose DOMAIN_CURRENT_SITE
+// names no site in the database: `core is-installed` works, loading WordPress does not.
+const unresolvableNetworkFakeWP = `#!/bin/sh
+case "$*" in
+*is-installed*) exit 0 ;;
+esac
+echo "Error: Site 'example.com/' not found. Verify DOMAIN_CURRENT_SITE matches an existing site or use --url=<url> to override." >&2
+exit 1
+`
+
+func assertMaintenanceFile(t *testing.T, root string) {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join(root, ".maintenance"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// WordPress includes the file and ends the mode ten minutes after this time.
+	match := regexp.MustCompile(`^<\?php \$upgrading = (\d+); \?>$`).FindSubmatch(contents)
+	if match == nil {
+		t.Fatalf("unexpected maintenance file: %s", contents)
+	}
+	started, _ := strconv.ParseInt(string(match[1]), 10, 64)
+	if age := time.Now().Unix() - started; age < 0 || age > 60 {
+		t.Errorf("maintenance mode started %d seconds ago", age)
+	}
+}
+
+func TestLocalMaintenanceModeOfAnUnresolvableNetwork(t *testing.T) {
+	dir := t.TempDir()
+	installFakeCommand(t, dir, "wp", unresolvableNetworkFakeWP)
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
+	app := newApp(strings.NewReader(""), &stdout, &stderr)
+	cfg := Config{LocalWPPath: "."}
+
+	enabled, err := app.enableLocalMaintenanceMode(context.Background(), dir, cfg)
+	if err != nil || !enabled {
+		t.Fatalf("enableLocalMaintenanceMode() = (%v, %v)", enabled, err)
+	}
+	assertMaintenanceFile(t, dir)
+	app.disableLocalMaintenanceMode(context.Background(), dir, cfg)
+	if fileExists(filepath.Join(dir, ".maintenance")) || stderr.String() != "" {
+		t.Errorf("maintenance mode stays on:\n%s", stderr.String())
+	}
+}
+
+// The remote commands run in a real shell, in a directory whose name needs quoting.
+func TestRemoteMaintenanceModeOfAnUnresolvableNetwork(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "it's a network")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installFakeCommand(t, dir, "wp", unresolvableNetworkFakeWP)
+	installFakeSSH(t, dir, "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n")
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
+	app := newApp(strings.NewReader(""), &stdout, &stderr)
+	target := RemoteTarget{User: "deploy", Host: "example.com", RemotePath: root}
+	app.remoteWPCLIModes = map[string]string{remoteTargetKey(target): "wp"}
+
+	enabled, err := app.enableRemoteMaintenanceMode(context.Background(), dir, target)
+	if err != nil || !enabled {
+		t.Fatalf("enableRemoteMaintenanceMode() = (%v, %v)", enabled, err)
+	}
+	assertMaintenanceFile(t, root)
+	app.disableRemoteMaintenanceMode(context.Background(), dir, target)
+	if fileExists(filepath.Join(root, ".maintenance")) || stderr.String() != "" {
+		t.Errorf("maintenance mode stays on:\n%s", stderr.String())
+	}
+}
+
+// Any other failure still stops the run, such as an update that is in progress.
+func TestEnableMaintenanceModeReportsOtherFailures(t *testing.T) {
+	dir := t.TempDir()
+	installFakeCommand(t, dir, "wp", "#!/bin/sh\ncase \"$*\" in *is-installed*) exit 0 ;; esac\necho 'Error: Maintenance mode already activated.' >&2\nexit 1\n")
+	app := newApp(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+
+	_, err := app.enableLocalMaintenanceMode(context.Background(), dir, Config{LocalWPPath: "."})
+	if err == nil || !strings.Contains(err.Error(), "already activated") {
+		t.Errorf("enableLocalMaintenanceMode() error = %v", err)
+	}
+	if fileExists(filepath.Join(dir, ".maintenance")) {
+		t.Error("the maintenance file was written")
 	}
 }
 
