@@ -117,6 +117,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
 - A pull never writes to the source host, apart from temporary files that are deleted again.
 - A pull replaces personal data while the export streams in, so no file on either side holds production users, customers, or orders. It stops and keeps nothing when it cannot fully process the dump. A clone keeps real data unless asked otherwise. See [Pseudonymization](/docs/pseudonymization).
 - A push stops before it overwrites a target with pseudonyms, unless `--allow-pseudonymized-push` says otherwise.
+- The [local administrator](/docs/pseudonymization#log-in-after-a-pull) a pull creates never reaches a push target with a working password.
 - In a direct run, maintenance mode wraps every database import into an installed WordPress site, on both sides, and is lifted even when the run fails. A local WordPress root or target without an installed site, such as an empty directory or a new database, has nothing to protect and is imported without it.
 - Remote temporary files and the MariaDB compatibility shim are removed on success and by a cleanup trap on failure.
 - PHP functions a host disables are re-enabled only for the export step's WP-CLI processes that need them, never in the host's PHP configuration.
