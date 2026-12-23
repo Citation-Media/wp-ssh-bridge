@@ -40,6 +40,18 @@ When changing the embedded default blocked-plugin list, update the list and its 
 
 The documentation does list every slug, on `docs/troubleshooting/blocked-plugins.mdx`, because users need to know which plugins vanish from their site. `TestDocumentationListsEveryBlockedPlugin` compares that page against `defaultPluginList` in both directions and checks the count in the prose, so the page cannot drift; adding a plugin without documenting it fails the suite. The page collects slugs from its bare ```text blocks, so give any other example block a title.
 
+## Support Both Transports: rsync And scp
+
+Everything that moves files or database dumps must work over rsync and over the scp transport. Hosts without rsync are common, and there the CLI falls back on its own; `--force-scp` selects the same path by hand. A change that only works with rsync is not finished.
+
+"scp" is the historical name of the fallback, which appears in messages as `scp/tar`. It runs no `scp` process: files travel as a tar stream over SSH, and dumps stream through `ssh` itself. `needsScpTransport` in `internal/app/scp.go` picks the transport.
+
+- Change both paths together: `filesPull` with `filesPullTar`, `filesPush` with `filesPushTar`, and both branches of the database transfer.
+- Put exclusions in the shared lists, `buildRsyncExcludes` and `buildPushRsyncExcludes`, which `buildTarExcludeArgs` translates for tar. A raw rsync `--filter` rule has no effect on tar, so give it an explicit counterpart there.
+- Never make rsync a hard requirement, neither in the preflight checks nor in a new step.
+- Where tar cannot do the same, as with `--delete`, keep the result safe, print a warning, and document the difference in `docs/how-it-works.mdx` and the skill.
+- Test both: unit tests for each path, and end-to-end scenarios with rsync as well as with `--force-scp` or the `wpsb-legacy` host, which has no rsync.
+
 ## Pseudonymization Adapters
 
 `pull` streams the export over SSH through the filter in `internal/app/pseudonymize_filter.go`, driven by the declarative rules in `internal/app/pseudonymize_adapters.go`. `pseudonymize_scan.go` finds personal data by its shape and `pseudonymize_structured.go` by its key, inside serialized and JSON data. To support another plugin, add an adapter there, checked against the plugin's real schema, and plant its data in `e2e/host/fixtures/shop-data.php`, so `expect_source_holds` and `expect_no_leaks` prove the rule works. Update the coverage table in `docs/pseudonymization.mdx`. Values the site needs as they are, such as an article number, belong in the adapter's `Protect` or a meta rule's `ProtectKeys`; these never spare email addresses.
