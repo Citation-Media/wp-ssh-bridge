@@ -116,7 +116,7 @@ Check where a push will go before you run it: the push values in the config file
     A remote WP-CLI search-replace rewrites the local URL to the target URL, applies every configured push domain mapping, and updates the multisite `site` and `blogs` tables.
   </Step>
   <Step title="Page builder CSS on the target">
-    The CLI runs `wp elementor flush-css`, `wp bricks regenerate_assets`, and `wp beaver clearcache` on the target with plugins loaded, so generated CSS picks up the target URLs. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the push. Skip the step with `--skip-cache-rebuild`.
+    The CLI rebuilds or clears the generated CSS of Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi on the target, so it picks up the target URLs. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the push. Skip the step with `--skip-cache-rebuild`.
   </Step>
 </Steps>
 
