@@ -40,6 +40,8 @@ foreach ( array( 'logo' => array( 400, 200 ), 'icon' => array( 512, 512 ), 'phot
 	);
 }
 set_theme_mod( 'custom_logo', $ids['logo'] );
+// Red on a subsite, blue on the main site.
+set_theme_mod( 'primary_color', empty( $args[0] ) ? '#1040c0' : '#c02010' );
 update_option( 'site_icon', $ids['icon'] );
 
 file_put_contents( "$directory/wpsb-small.png", $image( 24, 24, 100 ) );

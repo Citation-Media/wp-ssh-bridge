@@ -253,6 +253,12 @@ media_file() { # machine uploads-directory name
         elif [ -f "$2" ]; then echo real; else echo missing; fi' sh "$2" "$3"
 }
 
+# Whether red or blue prevails in a stand-in, whose palette starts with the background.
+image_color() { # machine path
+    # shellcheck disable=SC2016 # PHP variables
+    in_machine "$1" php -r '$palette = substr(strstr(file_get_contents($argv[1]), "PLTE"), 4, 3); echo ord($palette[0]) > ord($palette[2]) ? "red" : "blue";' "$2"
+}
+
 scenario_pull_placeholders() {
     seed source workstation target-site
     local status=0 uploads=wp-content/uploads
@@ -334,6 +340,13 @@ scenario_pull_placeholders_multisite() {
     expect_ok "pull succeeds" "$status"
     expect_eq "a subsite's photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
     expect_eq "a subsite's logo arrives" "$(media_file workstation "$library" wpsb-logo.png)" real
+    expect_eq "a subsite's icon arrives" "$(media_file workstation "$library" wpsb-icon.png)" real
+    # Main site and subsite have photos of the same name and size, but not the same color.
+    expect_eq "a subsite's stand-in is its own" \
+        "$(in_machine workstation readlink "$library/wpsb-photo.png" | sed 's/-[123]\.png$//')" ../../../../wp-ssh-bridge/site-2-1600x900
+    expect_eq "it shows the subsite's color" "$(image_color workstation "$library/wpsb-photo.png")" red
+    expect_eq "the main site keeps its color" \
+        "$(image_color workstation /work/public/wp-content/uploads/2026/09/wpsb-photo.png)" blue
 }
 
 scenario_pull_db_reset_none() {

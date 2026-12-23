@@ -33,9 +33,16 @@ var sourceImagesScript string
 type sourceImages struct {
 	Images []sourceImage `json:"images"`
 	Copies []string      `json:"copies"`
-	Logos  []string      `json:"logos"`
-	Colors []string      `json:"colors"`
-	Title  string        `json:"title"`
+	Sites  []sourceSite  `json:"sites"`
+}
+
+// sourceSite is what the stand-ins of one site show. Directory is its place below the
+// uploads directory, such as sites/2/, and empty for the main site or a single one.
+type sourceSite struct {
+	Directory string   `json:"directory"`
+	Logos     []string `json:"logos"`
+	Colors    []string `json:"colors"`
+	Title     string   `json:"title"`
 }
 
 type sourceImage struct {
@@ -113,9 +120,13 @@ func parseSourceImages(output string) (sourceImages, error) {
 // linkPlaceholders draws the images and links every missing one to its stand-in. It returns
 // the number of links.
 func linkPlaceholders(uploads string, found sourceImages) (int, error) {
+	sites := map[string]sourceSite{}
+	for _, site := range found.Sites {
+		sites[site.Directory] = site
+	}
 	links := map[string]placeholderImage{}
 	needed := map[placeholderImage]bool{}
-	images := []placeholderImage{}
+	images := map[string][]placeholderImage{}
 	for _, missing := range found.Images {
 		file, ok := uploadPath(missing.Path)
 		if !ok {
@@ -126,18 +137,24 @@ func linkPlaceholders(uploads string, found sourceImages) (int, error) {
 			continue
 		}
 		picture := placeholderFor(missing)
+		if _, ok := sites[picture.site]; !ok {
+			// A directory a deleted site left behind.
+			picture.site = ""
+		}
 		links[file] = picture
 		if !needed[picture] {
 			needed[picture] = true
-			images = append(images, picture)
+			images[picture.site] = append(images[picture.site], picture)
 		}
 	}
 	if len(links) == 0 {
 		return 0, nil
 	}
 	directory := filepath.Join(uploads, path.Base(placeholderDirectory))
-	if err := newPlaceholderStyle(uploads, found).createAll(directory, images); err != nil {
-		return 0, err
+	for site, pictures := range images {
+		if err := newPlaceholderStyle(uploads, sites[site]).createAll(directory, pictures); err != nil {
+			return 0, err
+		}
 	}
 	count := 0
 	for file, picture := range links {
@@ -186,6 +203,7 @@ func placeholderFor(missing sourceImage) placeholderImage {
 	}
 	shrink := min(1, maxPlaceholderLength/float64(max(width, height)))
 	picture := placeholderImage{
+		site:      siteUploads.FindString(missing.Path),
 		width:     roundPlaceholderLength(float64(width) * shrink),
 		height:    roundPlaceholderLength(float64(height) * shrink),
 		shade:     1,
@@ -198,6 +216,9 @@ func placeholderFor(missing sourceImage) placeholderImage {
 	}
 	return picture
 }
+
+// siteUploads is the directory of one site of a network.
+var siteUploads = regexp.MustCompile(`^sites/[0-9]+/`)
 
 // resizedImageSuffix is what WordPress appends to the name of an image, up to its end.
 var resizedImageSuffix = regexp.MustCompile(`(?:-[0-9]+x[0-9]+(?:@2x)?|-scaled)?(?:\.[A-Za-z0-9]+){1,2}$`)

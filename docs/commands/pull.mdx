@@ -186,12 +186,13 @@ Each stand-in is a relative symbolic link to one of a few generated files in `wp
 
 - **Size.** The pull lists the uploads at the source and reads the first bytes of each original there, not of its smaller sizes, whose names tell. It rounds the sizes by at most 2.5 percent, so similar images share a file. Images wider or higher than 2560 pixels get a smaller stand-in with the same proportions.
 - **Look.** An area in the site's main color with its logo, or else the site icon, or else the site title. The color comes from Elementor's global colors, Automatic.css, the theme style or color palette in Bricks, the theme's `primary_color`, `accent_color`, or `link_color` setting, or a `primary`, `brand`, or `accent` color in `theme.json`. Without one of these it is gray.
+- **Multisite.** Every site of a network has its own stand-ins, in its own color and with its own logo, icon, or title.
 - **Transparency.** An image with transparent areas gets a translucent stand-in, so the background still shows through.
 - **File type.** JPEG, PNG, GIF, and WebP stay what they are. AVIF and BMP images get a PNG under their name, which browsers display as well.
 
 Some files are small and matter for the design, so they arrive for real:
 
-- the site logo and the site icon in all their sizes
+- the site logo and the site icon in all their sizes, on multisite those of every site
 - SVG files of the media library up to 1 MB, and other images of the media library up to 20 KB, such as icons; 50 MB at most in total
 - icon fonts and other web fonts, and Elementor's custom icon sets
 

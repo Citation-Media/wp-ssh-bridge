@@ -48,15 +48,15 @@ type placeholderStyle struct {
 	scale float64
 }
 
-func newPlaceholderStyle(uploads string, report sourceImages) placeholderStyle {
+func newPlaceholderStyle(uploads string, site sourceSite) placeholderStyle {
 	style := placeholderStyle{color: placeholderGray, scale: 0.4}
-	for _, candidate := range report.Colors {
+	for _, candidate := range site.Colors {
 		if parsed, ok := parseCSSColor(candidate); ok {
 			style.color = parsed
 			break
 		}
 	}
-	for _, logo := range report.Logos {
+	for _, logo := range site.Logos {
 		file, ok := uploadPath(logo)
 		if !ok {
 			continue
@@ -67,7 +67,7 @@ func newPlaceholderStyle(uploads string, report sourceImages) placeholderStyle {
 			return style
 		}
 	}
-	if title := drawTitle(report.Title); title != nil {
+	if title := drawTitle(site.Title); title != nil {
 		style.mark, style.silhouette, style.scale = title, true, 0.5
 	}
 	return style
@@ -75,6 +75,8 @@ func newPlaceholderStyle(uploads string, report sourceImages) placeholderStyle {
 
 // placeholderImage is one generated file, which many images of about the same size share.
 type placeholderImage struct {
+	// site is the directory of the site whose logo and color it shows.
+	site   string
 	width  int
 	height int
 	shade  int
@@ -88,7 +90,11 @@ func (picture placeholderImage) name() string {
 	if picture.clear {
 		kind = "clear"
 	}
-	return fmt.Sprintf("%dx%d-%s%s", picture.width, picture.height, kind, picture.extension)
+	site := ""
+	if id := strings.Trim(strings.TrimPrefix(picture.site, "sites/"), "/"); id != "" {
+		site = "site-" + id + "-"
+	}
+	return fmt.Sprintf("%s%dx%d-%s%s", site, picture.width, picture.height, kind, picture.extension)
 }
 
 // createAll writes the images into directory.

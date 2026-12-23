@@ -38,7 +38,7 @@ final class WP_SSH_Bridge_Images {
 		if ( is_dir( $this->basedir ) ) {
 			$this->read_directory();
 		}
-		$logos = $this->read_brand();
+		$sites = $this->read_sites();
 		foreach ( $this->found as $path => $bytes ) {
 			if ( ! isset( $this->copies[ $path ] ) && $this->is_worth_a_copy( $path, $bytes ) && $this->copied + $bytes <= self::ALL_COPIES ) {
 				$this->copies[ $path ] = true;
@@ -55,9 +55,7 @@ final class WP_SSH_Bridge_Images {
 		return array(
 			'images' => $images,
 			'copies' => array_map( 'strval', array_keys( $this->copies ) ),
-			'logos'  => $logos,
-			'colors' => $this->colors(),
-			'title'  => wp_specialchars_decode( (string) get_option( 'blogname' ), ENT_QUOTES ),
+			'sites'  => $sites,
 		);
 	}
 
@@ -136,14 +134,18 @@ final class WP_SSH_Bridge_Images {
 		return array( $size ? (int) $size[0] : 0, $size ? (int) $size[1] : 0, $clear );
 	}
 
-	/** Marks the logo and icon of every site for copying; returns the main site's, best first. */
-	private function read_brand() {
-		$logos = array();
-		$sites = is_multisite() ? get_sites( array( 'number' => 0, 'fields' => 'ids' ) ) : array( 0 );
+	/**
+	 * Marks the logo and icon of every site for copying. Returns what each site's stand-ins
+	 * show: its directory below uploads, its logos and colors, best first, and its title.
+	 */
+	private function read_sites() {
+		$result = array();
+		$sites  = is_multisite() ? get_sites( array( 'number' => 0, 'fields' => 'ids' ) ) : array( 0 );
 		foreach ( $sites as $site ) {
 			if ( $site ) {
 				switch_to_blog( $site );
 			}
+			$logos  = array();
 			$prefix = $site && ! is_main_site() ? "sites/$site/" : '';
 			$mods   = get_option( 'theme_mods_' . get_option( 'stylesheet' ) );
 			foreach ( array( is_array( $mods ) && isset( $mods['custom_logo'] ) ? $mods['custom_logo'] : 0, get_option( 'site_logo' ), get_option( 'site_icon' ) ) as $id ) {
@@ -152,8 +154,8 @@ final class WP_SSH_Bridge_Images {
 					continue;
 				}
 				$this->copies[ $prefix . $file ] = true;
-				if ( '' === $prefix && ! in_array( $file, $logos, true ) ) {
-					$logos[] = $file;
+				if ( ! in_array( $prefix . $file, $logos, true ) ) {
+					$logos[] = $prefix . $file;
 				}
 				$meta      = get_post_meta( (int) $id, '_wp_attachment_metadata', true );
 				$directory = false === strpos( $file, '/' ) ? '' : dirname( $file ) . '/';
@@ -167,11 +169,17 @@ final class WP_SSH_Bridge_Images {
 					}
 				}
 			}
+			$result[] = array(
+				'directory' => $prefix,
+				'logos'     => $logos,
+				'colors'    => $this->colors(),
+				'title'     => wp_specialchars_decode( (string) get_option( 'blogname' ), ENT_QUOTES ),
+			);
 			if ( $site ) {
 				restore_current_blog();
 			}
 		}
-		return $logos;
+		return $result;
 	}
 
 	/** Collects candidates for the site's main color, best first; the CLI takes the first it can read. */

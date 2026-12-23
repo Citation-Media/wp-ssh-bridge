@@ -51,7 +51,7 @@ esac
 }
 
 func TestCreatePlaceholders(t *testing.T) {
-	report := `wp-ssh-bridge:{"images":[["2026/01/photo.jpg",1600,900,false],["2026/01/photo-300x169.jpg",300,169,false],["2026/02/cut out.png",400,300,true],["sites/2/2026/01/a.webp",800,600,false],["2026/01/b.avif",800,600,false],["2026/01/c.gif",300,200,false],["2026/01/large.svg",0,0,false],["2026/01/mine.jpg",10,10,false],["../../wp-config.png",10,10,false],["x.php",10,10,false]],"copies":["2026/01/it's a logo.png","../../wp-config.php"],"logos":["2026/01/it's a logo.png"],"colors":["var(--primary)","#0b6e6e"],"title":"Site"}`
+	report := `wp-ssh-bridge:{"images":[["2026/01/photo.jpg",1600,900,false],["2026/01/photo-300x169.jpg",300,169,false],["2026/02/cut out.png",400,300,true],["sites/2/2026/01/a.webp",800,600,false],["sites/9/2026/01/a.webp",800,600,false],["2026/01/b.avif",800,600,false],["2026/01/c.gif",300,200,false],["2026/01/large.svg",0,0,false],["2026/01/mine.jpg",10,10,false],["../../wp-config.png",10,10,false],["x.php",10,10,false]],"copies":["2026/01/it's a logo.png","../../wp-config.php"],"sites":[{"directory":"","logos":["2026/01/it's a logo.png"],"colors":["var(--primary)","#0b6e6e"],"title":"Site"},{"directory":"sites/2/","logos":[],"colors":["#c00000"],"title":"I"}]}`
 	app, stderr, local, cfg := placeholderFixture(t, report)
 	uploads := filepath.Join(local, "wp-content/uploads")
 	if err := os.WriteFile(filepath.Join(uploads, "2026/01/mine.jpg"), []byte("mine"), 0o644); err != nil {
@@ -103,6 +103,21 @@ func TestCreatePlaceholders(t *testing.T) {
 	}
 	if contents, err := os.ReadFile(filepath.Join(uploads, "2026/01/large.svg")); err != nil || !strings.Contains(string(contents), "<svg") {
 		t.Errorf("unexpected SVG placeholder %q, err %v", contents, err)
+	}
+
+	// Each site of a network shows its own color; one that no longer exists the main site's.
+	for name, red := range map[string]bool{"sites/2/2026/01/a.webp": true, "sites/9/2026/01/a.webp": false, "2026/01/b.avif": false} {
+		contents, err := os.ReadFile(filepath.Join(uploads, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		picture, _, err := image.Decode(bytes.NewReader(contents))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, g, _, _ := picture.At(0, 0).RGBA(); (r > g) != red {
+			t.Errorf("%s has the color of another site", name)
+		}
 	}
 
 	files, err := realUploads(local)
@@ -233,11 +248,11 @@ func TestReadLogoFormats(t *testing.T) {
 }
 
 func TestPlaceholderStyleFallsBackToTitle(t *testing.T) {
-	style := newPlaceholderStyle(t.TempDir(), sourceImages{Logos: []string{"missing.png"}, Title: "Müller & Söhne"})
+	style := newPlaceholderStyle(t.TempDir(), sourceSite{Logos: []string{"missing.png"}, Title: "Müller & Söhne"})
 	if style.color != placeholderGray || style.mark == nil || !style.silhouette {
 		t.Errorf("unexpected style %+v", style)
 	}
-	if style := newPlaceholderStyle(t.TempDir(), sourceImages{}); style.mark != nil {
+	if style := newPlaceholderStyle(t.TempDir(), sourceSite{}); style.mark != nil {
 		t.Error("a site without logo and title should get plain placeholders")
 	}
 }
