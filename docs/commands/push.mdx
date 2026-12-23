@@ -136,7 +136,7 @@ The same goes for `wp-content/uploads`, which a pull leaves out by default: your
 
 ### Uploads after a pull without images
 
-A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. A push never sends them. As long as they are there, it also deletes nothing in the target's uploads, not even with `--clone-images`, because the local media is incomplete. Pull with `--clone-images` first when the uploads should be mirrored.
+A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. A push never sends them. Images you add locally, or put in the place of a stand-in under the same name, are sent like any other file and overwrite the target's. As long as stand-ins are there, a push also deletes nothing in the target's uploads, not even with `--clone-images`, because the local media is incomplete. Pull with `--clone-images` first when the uploads should be mirrored.
 
 ## Flags
 

@@ -284,6 +284,13 @@ scenario_pull_placeholders() {
         expect_no_path target "/var/www/site/$uploads/wp-ssh-bridge"
     done
 
+    in_machine workstation sh -c "printf edited > /tmp/edited.png && mv -f /tmp/edited.png $library/wpsb-photo-300x169.png"
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push after replacing a stand-in succeeds" "$status"
+    expect_eq "a real image in place of a stand-in reaches the target" "$(in_machine target cat "$target/wpsb-photo-300x169.png")" edited
+    expect_eq "the target still keeps the photo without one" "$(in_machine target cat "$target/wpsb-photo.png")" photo
+
     in_machine workstation sh -c "cd /work/public && wp --quiet post delete --force \$(wp post list --post_type=attachment --title=photo --field=ID)" > /dev/null 2>&1
     expect_eq "WordPress deletes a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" missing
     expect_eq "but not the image it links to" \
