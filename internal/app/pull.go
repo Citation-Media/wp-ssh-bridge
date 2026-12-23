@@ -72,7 +72,7 @@ func (a *App) dbPull(ctx context.Context, projectRoot string, cfg Config, useSCP
 		fmt.Sprintf("cleanup() { rm -f %s || true; %s; };", transferList, mariaDBCleanup),
 		"trap cleanup INT TERM HUP EXIT;",
 		"cd " + shellQuote(remoteWP) + ";",
-		remoteWPCLIPrelude(target),
+		a.remoteWPCLIPrelude(target),
 		mariaDBSetup,
 		fmt.Sprintf("rm -f %s;", transferList),
 		remoteExportCommands(wpExport, remoteDump),
@@ -1058,17 +1058,14 @@ func (a *App) multisiteSiteURLs(ctx context.Context, projectRoot string, cfg Con
 	return siteURLs
 }
 
-// replaceMultisiteDomains updates wp_site and wp_blogs domain columns when present.
+// replaceMultisiteDomains updates wp_site and wp_blogs domain columns of a multisite
+// database when present.
 func (a *App) replaceMultisiteDomains(ctx context.Context, projectRoot string, cfg Config, oldBase string, newBase string) error {
 	oldDomain := replacementHost(oldBase)
 	newDomain := replacementHost(newBase)
 	if oldDomain == "" || newDomain == "" || oldDomain == newDomain {
 		return nil
 	}
-	if !a.isMultisite(ctx, projectRoot, cfg) {
-		return nil
-	}
-
 	prefix := a.wpOutput(ctx, projectRoot, cfg, "db", "prefix")
 	if !validTablePrefix.MatchString(prefix) {
 		return nil

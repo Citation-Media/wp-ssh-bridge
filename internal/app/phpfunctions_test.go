@@ -32,7 +32,7 @@ esac
 
 func TestRemotePHPRuntimeCommandDoesNotRunCodeInsideWPCLI(t *testing.T) {
 	t.Parallel()
-	command := remotePHPRuntimeCommand(RemoteTarget{RemotePath: "/var/www/html/"})
+	command := (&App{}).remotePHPRuntimeCommand(RemoteTarget{RemotePath: "/var/www/html/"})
 	for _, want := range []string{
 		"cd '/var/www/html';",
 		"wp_ssh_wp --allow-root cli info --format=json",

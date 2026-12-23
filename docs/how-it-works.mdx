@@ -82,7 +82,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     3. Enable maintenance mode on the target for the whole operation, when a WordPress site is already installed there.
     4. Export the local installation's tables with WP-CLI, afresh on every run.
     5. Upload the dump and import it on the target with remote WP-CLI. The target's current URL is captured beforehand when `push_url` is not set.
-    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, `.ddev/`, `.git/`, and `.wp-ssh/`.
+    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, `.maintenance`, `.ddev/`, `.git/`, and `.wp-ssh/`.
     7. Search-replace URLs on the target, including the multisite domain tables.
     8. Rebuild page builder CSS on the target for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi when installed. Failures are warnings only.
     9. Disable maintenance mode, including after a failed step.
