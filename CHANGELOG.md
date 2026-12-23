@@ -2,7 +2,7 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-23
 
 ### Added
 
@@ -22,6 +22,12 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - A direct `push` now keeps the target in maintenance mode until its URLs are replaced. The file sync removed the target's `.maintenance` file, so visitors could reach the site while its database still held the local URLs, and the run ended with `Could not disable remote maintenance mode`.
 - A file `push` no longer deletes the target's images when your local copy was pulled without them, which is the default. New local uploads are still sent. With `clone_images: true` or `push --clone-images`, a push mirrors `wp-content/uploads` as before and deletes what is missing locally.
+
+### Upgrading
+
+- A pull into DDEV or wp-env now creates an administrator with the login `admin` and the password `admin`. Set your own `local_admin`, or `none`, before you share a local site, for example through `ddev share`.
+- Older CLI versions stop with an unknown-key error on a config that uses `local_admin`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
+- On macOS 12 or older, stay on 0.10.0.
 
 ## [0.10.0] - 2026-11-05
 
@@ -160,6 +166,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - Prevent protocol-less multisite domain mappings from rewriting a newly generated local hostname a second time. A mapping such as `acme-group.de` to `acme-group.de.ddev.site` now updates bare domains and complete URLs exactly once ([#7]).
 
+[0.11.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.7.0...v0.8.0
