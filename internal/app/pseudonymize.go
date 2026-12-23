@@ -240,6 +240,9 @@ func buildPseudonymizeSpec(cfg Config) (pseudonymizeSpec, error) {
 	}, nil
 }
 
+// privateUploadDirectories hold backups and files of visitors and customers.
+var privateUploadDirectories = []string{"backupbuddy_backups", "gravity_forms", "wpforms", "wc-logs", "woocommerce_uploads", "wp-personal-data-exports"}
+
 // pseudonymizedFileExcludes keeps files with personal data out of a pseudonymized pull,
 // which would be pointless if they travelled next to the clean database. Plugin logs are
 // already covered by the *.log rule.
@@ -253,7 +256,7 @@ func pseudonymizedFileExcludes() []string {
 		"wp-content/backups-dup-pro/",
 		"wp-content/wpvividbackups/",
 	}
-	for _, directory := range []string{"backupbuddy_backups", "gravity_forms", "wpforms", "wc-logs", "woocommerce_uploads", "wp-personal-data-exports"} {
+	for _, directory := range privateUploadDirectories {
 		excludes = append(excludes, "wp-content/uploads/"+directory+"/", "wp-content/uploads/sites/*/"+directory+"/")
 	}
 	return excludes

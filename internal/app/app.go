@@ -104,6 +104,7 @@ Common flags:
   --force-scp                Use scp/tar instead of rsync even when rsync is available
   --skip-maintenance-mode    Skip enabling WordPress maintenance mode during write operations
   --skip-cache-rebuild       Skip rebuilding page builder CSS after the database transfer
+  --skip-placeholders        Pull only; no stand-ins for the images a pull without uploads leaves out
   --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
   --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
   --local-admin string       Pull only; administrator to create in a pseudonymized copy: login:password or none
@@ -251,6 +252,9 @@ func (a *App) commandClone(args []string) error {
 	if opts.AllowPseudonymized {
 		return errors.New("--allow-pseudonymized-push only applies to push")
 	}
+	if opts.SkipPlaceholders {
+		return errors.New("--skip-placeholders only applies to pull; a clone always copies uploads")
+	}
 	if opts.LocalAdmin != "" {
 		return errors.New("--local-admin only applies to pull; a clone keeps the logins of the source")
 	}
@@ -328,6 +332,9 @@ func (a *App) commandPush(args []string) error {
 	}
 	if opts.SkipPseudonymize {
 		return errors.New("--skip-pseudonymize only applies to pull")
+	}
+	if opts.SkipPlaceholders {
+		return errors.New("--skip-placeholders only applies to pull")
 	}
 	if opts.LocalAdmin != "" {
 		return errors.New("--local-admin only applies to pull")
@@ -495,6 +502,7 @@ func (a *App) commandProviderRuntime(name string, args []string) error {
 		if err := a.filesPull(ctx, runtime.Root, cfg, true, false, false, useSCP); err != nil {
 			return err
 		}
+		a.createPlaceholders(ctx, runtime.Root, cfg)
 		return a.pullSanitizedWPConfig(ctx, runtime.Root, cfg)
 	case "files-import":
 		a.filesImport()
@@ -857,6 +865,9 @@ func (a *App) runPullPipeline(ctx context.Context, adapter runtimeAdapter, cfg C
 		if err := a.filesPull(ctx, root, cfg, !opts.Clone, opts.Clone, opts.CleanTarget, useSCP); err != nil {
 			return err
 		}
+		if !opts.Clone {
+			a.createPlaceholders(ctx, root, cfg)
+		}
 		if adapter.Mode() == modeDDEV && !opts.Clone {
 			if err := a.pullSanitizedWPConfig(ctx, root, cfg); err != nil {
 				return err
@@ -1022,6 +1033,7 @@ type configOptions struct {
 	LocalURL            string
 	SkipSearchReplace   bool
 	SkipCacheRebuild    bool
+	SkipPlaceholders    bool
 	SkipPseudonymize    bool
 	AllowPseudonymized  bool
 	LocalAdmin          string
@@ -1071,6 +1083,7 @@ func parseConfigCommand(name string, args []string, stderr io.Writer) (configOpt
 	fs.StringVar(&opts.Integration, "integration", "", "pin the runtime: ddev, wp-env, or standalone")
 	fs.BoolVar(&opts.SkipSearchReplace, "skip-search-replace", false, "skip URL search-replace")
 	fs.BoolVar(&opts.SkipCacheRebuild, "skip-cache-rebuild", false, "skip rebuilding page builder CSS after the database transfer")
+	fs.BoolVar(&opts.SkipPlaceholders, "skip-placeholders", false, "no stand-ins for the images a pull without uploads leaves out")
 	fs.BoolVar(&opts.SkipPseudonymize, "skip-pseudonymize", false, "pull only; transfer real personal data, after a typed confirmation in a terminal")
 	fs.BoolVar(&opts.AllowPseudonymized, "allow-pseudonymized-push", false, "push only; overwrite the target although the local database holds pseudonyms")
 	fs.StringVar(&opts.LocalAdmin, "local-admin", "", "pull only; administrator to create in a pseudonymized copy as login:password, or none")
@@ -1242,6 +1255,9 @@ func (opts configOptions) apply(cfg Config) Config {
 	}
 	if opts.SkipCacheRebuild {
 		cfg.SkipCacheRebuild = true
+	}
+	if opts.SkipPlaceholders {
+		cfg.SkipPlaceholders = true
 	}
 	if opts.DBReset != "" {
 		cfg.DBReset = opts.DBReset

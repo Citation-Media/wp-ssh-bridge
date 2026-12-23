@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite multisite-pull multisite-pull-scp multisite-push multisite-push-scp multisite-clone multisite-clone-scp"
+SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite multisite-pull multisite-pull-scp multisite-push multisite-push-scp multisite-clone multisite-clone-scp"
 SUITE_DDEV="ddev-pull ddev-native-pull ddev-multisite"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -21,6 +21,9 @@ BLOCKED_SAMPLE=$(grep -v -e '^#' -e '^$' "$E2E_DIR/host/fixtures/blocked-plugins
 describe_scenario() {
     case "$1" in
         pull) echo "standalone pull: prefix alignment, installation-only export, table cleanup, URLs, blocked plugins, uploads" ;;
+        pull-placeholders) echo "images left out get stand-ins, the logo and icons arrive, a push sends neither links nor deletions" ;;
+        pull-placeholders-scp) echo "the same without rsync, up to the pull that brings the real images" ;;
+        pull-placeholders-multisite) echo "the same in a subsite of a network" ;;
         pull-db-reset-none) echo "db_reset none keeps the old local installation's tables" ;;
         pull-legacy) echo "pull through a host without rsync, with exec() disabled and legacy MariaDB names" ;;
         page-builders) echo "cache rebuild runs, a failing builder only warns, --skip-cache-rebuild skips it" ;;
@@ -249,6 +252,110 @@ scenario_pull() {
     expect_path workstation /work/public/wp-content/mu-plugins/wpsb-e2e-page-builders.php
 }
 
+# What a file in the media library is: real, a link with the size of its image, or missing.
+media_file() { # machine uploads-directory name
+    # shellcheck disable=SC2016 # expanded by the machine's shell
+    in_machine "$1" sh -c 'cd "$1" || exit
+        if [ -h "$2" ]; then php -r "\$size = getimagesize(\$argv[1]); echo \"link to \$size[0]x\$size[1]\";" "$2"
+        elif [ -f "$2" ]; then echo real; else echo missing; fi' sh "$2" "$3"
+}
+
+# Whether red or blue prevails in a stand-in, whose palette starts with the background.
+image_color() { # machine path
+    # shellcheck disable=SC2016 # PHP variables
+    in_machine "$1" php -r '$palette = substr(strstr(file_get_contents($argv[1]), "PLTE"), 4, 3); echo ord($palette[0]) > ord($palette[2]) ? "red" : "blue";' "$2"
+}
+
+scenario_pull_placeholders() {
+    seed source workstation target-site
+    local status=0 uploads=wp-content/uploads
+    local library=/work/public/$uploads/2026/09 target=/var/www/site/$uploads/2026/09
+    pull_workstation || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_eq "a photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "so does a smaller size of it" "$(media_file workstation "$library" wpsb-photo-300x169.png)" "link to 300x170"
+    local name
+    for name in wpsb-logo.png wpsb-logo-300x169.png wpsb-icon.png wpsb-small.png wpsb-font.woff2; do
+        expect_eq "$name arrives" "$(media_file workstation "$library" "$name")" real
+    done
+    expect_eq "the database is unchanged" "$(sql workstation "SELECT COUNT(*) FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value = '2026/09/wpsb-photo.png'")" 1
+    status=0
+    pull_workstation || status=$?
+    expect_ok "a second pull succeeds" "$status"
+    expect_eq "the photo still has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+
+    # The target has the photo, an image this copy does not know, and nothing of the new one.
+    local transport
+    for transport in "" --force-scp --clone-images; do
+        in_machine target sh -c "mkdir -p $target && cd $target && printf photo > wpsb-photo.png && printf x > only-here.png && rm -f new.png"
+        in_machine workstation sh -c "printf new > $library/new.png"
+        status=0
+        cli workstation /work push --silent --skip-db $transport || status=$?
+        expect_ok "file push succeeds $transport" "$status"
+        expect_eq "the target keeps its photo" "$(in_machine target cat "$target/wpsb-photo.png")" photo
+        expect_path target "$target/only-here.png"
+        expect_eq "a new image reaches the target" "$(in_machine target cat "$target/new.png")" new
+        expect_eq "no link reaches the target" "$(in_machine target find "/var/www/site/$uploads" -type l)" ""
+        expect_no_path target "/var/www/site/$uploads/wp-ssh-bridge"
+    done
+
+    in_machine workstation sh -c "printf edited > /tmp/edited.png && mv -f /tmp/edited.png $library/wpsb-photo-300x169.png"
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push after replacing a stand-in succeeds" "$status"
+    expect_eq "a real image in place of a stand-in reaches the target" "$(in_machine target cat "$target/wpsb-photo-300x169.png")" edited
+    expect_eq "the target still keeps the photo without one" "$(in_machine target cat "$target/wpsb-photo.png")" photo
+
+    in_machine workstation sh -c "cd /work/public && wp --quiet post delete --force \$(wp post list --post_type=attachment --title=photo --field=ID)" > /dev/null 2>&1
+    expect_eq "WordPress deletes a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" missing
+    expect_eq "but not the image it links to" \
+        "$(in_machine workstation sh -c "ls /work/public/$uploads/wp-ssh-bridge | grep -c '^1600x900-[123].png$'")" 1
+
+    status=0
+    pull_workstation || status=$?
+    pull_workstation --clone-images || status=$?
+    expect_ok "pull with uploads succeeds" "$status"
+    expect_eq "the real photo is back" "$(media_file workstation "$library" wpsb-photo.png)" real
+    expect_no_path workstation "/work/public/$uploads/wp-ssh-bridge"
+}
+
+scenario_pull_placeholders_scp() {
+    seed source workstation
+    local status=0 library=/work/public/wp-content/uploads/2026/09
+    pull_workstation --force-scp || status=$?
+    pull_workstation --force-scp || status=$?
+    expect_ok "two pulls succeed" "$status"
+    expect_output "scp/tar transport"
+    expect_eq "a photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "the logo arrives" "$(media_file workstation "$library" wpsb-logo.png)" real
+    expect_eq "a small image arrives" "$(media_file workstation "$library" wpsb-small.png)" real
+    status=0
+    pull_workstation --force-scp --clone-images || status=$?
+    expect_ok "pull with uploads succeeds" "$status"
+    expect_eq "the real photo is back" "$(media_file workstation "$library" wpsb-photo.png)" real
+    expect_eq "with its own contents" \
+        "$(in_machine workstation md5sum "$library/wpsb-photo.png" | cut -d ' ' -f 1)" \
+        "$(in_machine source md5sum /var/www/site/wp-content/uploads/2026/09/wpsb-photo.png | cut -d ' ' -f 1)"
+    expect_no_path workstation /work/public/wp-content/uploads/wp-ssh-bridge
+}
+
+scenario_pull_placeholders_multisite() {
+    seed source-multisite workstation
+    in_machine workstation wp --path=/work/public --quiet config set MULTISITE true --raw
+    local status=0 library=/work/public/wp-content/uploads/sites/2/2026/09
+    pull_workstation --db-reset none || status=$?
+    expect_ok "pull succeeds" "$status"
+    expect_eq "a subsite's photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "a subsite's logo arrives" "$(media_file workstation "$library" wpsb-logo.png)" real
+    expect_eq "a subsite's icon arrives" "$(media_file workstation "$library" wpsb-icon.png)" real
+    # Main site and subsite have photos of the same name and size, but not the same color.
+    expect_eq "a subsite's stand-in is its own" \
+        "$(in_machine workstation readlink "$library/wpsb-photo.png" | sed 's/-[123]\.png$//')" ../../../../wp-ssh-bridge/site-2-1600x900
+    expect_eq "it shows the subsite's color" "$(image_color workstation "$library/wpsb-photo.png")" red
+    expect_eq "the main site keeps its color" \
+        "$(image_color workstation /work/public/wp-content/uploads/2026/09/wpsb-photo.png)" blue
+}
+
 scenario_pull_db_reset_none() {
     seed source workstation
     local status=0
@@ -270,6 +377,8 @@ scenario_pull_legacy() {
     expect_table workstation abc_options
     expect_no_table workstation abc_shop_options
     expect_path workstation /work/public/wp-includes/version.php
+    expect_eq "a photo has a stand-in" "$(media_file workstation /work/public/wp-content/uploads/2026/09 wpsb-photo.png)" "link to 1600x900"
+    expect_eq "the logo arrives" "$(media_file workstation /work/public/wp-content/uploads/2026/09 wpsb-logo.png)" real
 }
 
 scenario_page_builders() {
@@ -357,7 +466,8 @@ scenario_push_keeps_uploads() {
     local site=/var/www/site uploads=wp-content/uploads/2026/09
     in_machine target sh -c "cd $site && mkdir -p $uploads && printf x > $uploads/target.jpg && printf x > stale.txt"
     local status=0
-    pull_workstation || status=$?
+    # Stand-ins would keep the last push from mirroring; pull-placeholders covers that.
+    pull_workstation --skip-placeholders || status=$?
     expect_ok "pull without uploads succeeds" "$status"
     expect_no_path workstation /work/public/$uploads/wpsb-e2e.txt
     status=0
@@ -853,6 +963,22 @@ expect_network_answers() { # machine wordpress-root main-host third-host
 200 Fifth $3/fifth"
 }
 
+# Without --clone-images, every site gets stand-ins of its own next to its real logo.
+expect_network_stand_ins() { # machine wordpress-root
+    local id directory own
+    for id in 1 2 3 4 5; do
+        directory="$2/wp-content/uploads/2026/09"
+        own=1600x900
+        if [ "$id" != 1 ]; then
+            directory="$2/wp-content/uploads/sites/$id/2026/09"
+            own="site-$id-1600x900"
+        fi
+        expect_eq "site $id has a stand-in of its own" \
+            "$(media_file "$1" "$directory" wpsb-photo.png) $(in_machine "$1" readlink "$directory/wpsb-photo.png" | sed 's#.*/##; s/-[123]\.png$//')" "link to 1600x900 $own"
+        expect_eq "site $id has its real logo" "$(media_file "$1" "$directory" wpsb-logo.png)" real
+    done
+}
+
 expect_network_uploads() { # machine wordpress-root
     local id
     expect_path "$1" "$2/wp-content/uploads/2026/09/source-1.jpg"
@@ -882,7 +1008,7 @@ multisite_pull() { # cli flags...
     expect_network workstation abc_ workstation.wpsb.test third-local.test
     expect_network_answers workstation "$root" workstation.wpsb.test third-local.test
     expect_local_super_admin workstation workstation.wpsb.test third-local.test
-    expect_no_path workstation "$root/wp-content/uploads/sites/2/2026/09/source-2.jpg"
+    expect_network_stand_ins workstation "$root"
 
     # The next one replaces a network, and brings the uploads of every site.
     status=0
@@ -890,6 +1016,8 @@ multisite_pull() { # cli flags...
     expect_ok "a second pull succeeds" "$status"
     expect_network workstation abc_ workstation.wpsb.test third-local.test
     expect_network_uploads workstation "$root"
+    expect_eq "a subsite's photo replaces its stand-in" \
+        "$(media_file workstation "$root/wp-content/uploads/sites/3/2026/09" wpsb-photo.png)" real
 }
 
 scenario_multisite_pull() { multisite_pull; }
@@ -926,7 +1054,12 @@ multisite_push() { # rsync|scp
         expect_path target "$site/wp-content/$uploads/2026/01/target.jpg"
     done
     expect_path target "$site/wp-content/uploads/sites/2/2026/12/new.jpg"
+    expect_no_path target "$site/wp-content/uploads/sites/2/2026/09/wpsb-photo.png"
 
+    # With the real uploads of every site here, a push mirrors them.
+    status=0
+    pull_workstation --skip-db --clone-images ${flags[@]+"${flags[@]}"} || status=$?
+    expect_ok "pull of the uploads succeeds" "$status"
     status=0
     cli workstation /work push --silent --skip-db --clone-images ${flags[@]+"${flags[@]}"} || status=$?
     expect_ok "file push with --clone-images succeeds" "$status"
@@ -937,7 +1070,7 @@ multisite_push() { # rsync|scp
             expect_path target "$site/wp-content/$uploads/2026/01/target.jpg"
         fi
     done
-    expect_path target "$site/wp-content/uploads/sites/2/2026/12/new.jpg"
+    expect_network_uploads target "$site"
 }
 
 scenario_multisite_push() { multisite_push rsync; }
@@ -1010,6 +1143,8 @@ expect_project_pull() { # project wordpress-root local-url
     expect_blocked_plugins_cleaned "$1" local "$2"
     expect_path local "$2/wp-content/mu-plugins/wpsb-e2e-page-builders.php"
     expect_set "Elementor stand-in ran" "$(option "$1" abc_ wpsb_e2e_elementor_flushed)"
+    expect_eq "the web server follows the link to a stand-in" \
+        "$(curl --silent --insecure --location "$3/wp-content/uploads/2026/09/wpsb-photo.png" | head -c 24 | od -An -tu1 -j16 | tr -s ' ')" " 0 0 6 64 0 0 3 132"
 }
 
 scenario_ddev_pull() {

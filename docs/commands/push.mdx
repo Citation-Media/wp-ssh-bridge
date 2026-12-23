@@ -135,6 +135,10 @@ That list is deliberately short. A push is meant to make the target match your l
 
 The same goes for `wp-content/uploads`, which a pull leaves out by default: your new images are sent, and images that exist only on the target stay. With `clone_images: true` in the config or `--clone-images` on the push, uploads are mirrored too, so the target loses every image you do not have locally. Only use that when your local media is complete.
 
+### Uploads after a pull without images
+
+A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. A push never sends them. Images you add locally, or put in the place of a stand-in under the same name, are sent like any other file and overwrite the target's. As long as stand-ins are there, a push also deletes nothing in the target's uploads, not even with `--clone-images`, because the local media is incomplete. Pull with `--clone-images` first when the uploads should be mirrored.
+
 ## Flags
 
 | Flag | Effect |
