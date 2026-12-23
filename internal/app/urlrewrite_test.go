@@ -138,6 +138,16 @@ func TestImportReplacesURLsWithoutSearchReplace(t *testing.T) {
 	}
 }
 
+// Every pull that pseudonymizes ends its dump with the marker, in a table other than the last.
+func TestImportReplacesURLsInPseudonymizedDump(t *testing.T) {
+	marker := string((&pseudonymizeFilter{prefix: "wp_"}).marker())
+	dump := rewriteOptionsTable + "INSERT INTO `wp_options` VALUES (1,'home','https://example.com');\nCREATE TABLE `wp_posts` (\n  `ID` bigint(20) NOT NULL\n);\n" + marker
+	imported, log := importAndPostPull(t, dump)
+	if !strings.Contains(imported, "'https://site.example.test'") || !strings.HasSuffix(imported, marker) || strings.Contains(log, "search-replace") {
+		t.Fatalf("the dump should arrive rewritten with its marker and need no search-replace:\n%s\n%s", imported, log)
+	}
+}
+
 func TestImportLeavesUniqueColumnsToWPCLI(t *testing.T) {
 	_, log := importAndPostPull(t, rewriteOptionsTable+"INSERT INTO `wp_options` VALUES (1,'home','https://example.com'),(2,'cache_example.com','x');\n")
 	if !strings.Contains(log, "search-replace example.com site.example.test wp_options --all-tables-with-prefix --include-columns=option_name") {

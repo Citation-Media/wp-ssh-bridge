@@ -237,6 +237,8 @@ func walkDump(input io.Reader, visit func(line []byte, rowsAt int, columns []dum
 			inCreate = false
 		case inCreate:
 			definition = appendDumpColumn(definition, content)
+		case bytes.Contains(content, []byte("`"+pseudonymizedMarkerRow)):
+			// The pseudonymization closes the dump with its own marker, which holds no URL.
 		case insertOrReplace.Match(content):
 			prefix := "INSERT INTO `" + table + "`"
 			valuesAt := bytes.Index(content, []byte(" VALUES"))
