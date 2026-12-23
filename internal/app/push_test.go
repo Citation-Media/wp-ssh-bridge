@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,17 @@ func TestPushProtectsWhatAPullLeavesOut(t *testing.T) {
 	for _, unwanted := range []string{"--exclude=.env", "--exclude=*.sql", "--exclude=wp-content/uploads/woocommerce_uploads/"} {
 		if strings.Contains(string(args), unwanted+"\n") {
 			t.Errorf("a local copy of this should still be sent, but rsync got %q", unwanted)
+		}
+	}
+}
+
+// Uploads are only a complete mirror when pulls bring them along.
+func TestPushDeletesUploadsOnlyWhenTheyAreCloned(t *testing.T) {
+	t.Parallel()
+	for _, cloneImages := range []bool{false, true} {
+		protected := slices.Contains(filesPullLeavesOut(Config{CloneImages: cloneImages}), "wp-content/uploads/")
+		if protected == cloneImages {
+			t.Errorf("clone_images %t: uploads protected from deletion = %t", cloneImages, protected)
 		}
 	}
 }
