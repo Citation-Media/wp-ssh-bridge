@@ -8,6 +8,10 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
 
+### Changed
+
+- Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
+
 ### Fixed
 
 - A file `push` no longer deletes the target's images when your local copy was pulled without them, which is the default. New local uploads are still sent. With `clone_images: true` or `push --clone-images`, a push mirrors `wp-content/uploads` as before and deletes what is missing locally.

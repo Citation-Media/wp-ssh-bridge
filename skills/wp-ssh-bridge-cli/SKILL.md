@@ -56,7 +56,7 @@ To fetch the GitHub release through `gh` instead, run the script bundled with th
 scripts/install-wp-ssh-bridge.sh /path/to/project
 ```
 
-The repository is public, so building from source needs only Go 1.24+: `go install github.com/Citation-Media/wp-ssh-bridge/cmd/wp-ssh-bridge@latest`.
+The repository is public, so building from source needs only Go 1.25+: `go install github.com/Citation-Media/wp-ssh-bridge/cmd/wp-ssh-bridge@latest`.
 
 Full documentation, including per-command guides and troubleshooting, is at https://wp-ssh-bridge.citation.media. When this skill and the matching reference do not cover an error or option, read https://wp-ssh-bridge.citation.media/llms.txt and follow it to the page you need; every page is also served as Markdown by appending `.md` to its path. Use the MCP server at `https://wp-ssh-bridge.citation.media/mcp` instead when it is already configured. Do not go there first; the skill and references are the curated answer.
 
