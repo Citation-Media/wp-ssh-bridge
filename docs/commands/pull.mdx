@@ -135,7 +135,7 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
     A pseudonymized pull leaves no production login that works, so in DDEV and wp-env the CLI creates an administrator with the login `admin` and the password `admin`. `local_admin` sets another account, `none` switches it off, and standalone mode creates one only when it is set. A failure is reported as a warning and does not fail the pull. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull).
   </Step>
   <Step title="Page builder CSS">
-    Page builders store generated CSS that still points at the old URLs after an import. The CLI runs `wp elementor flush-css`, `wp bricks regenerate_assets`, and `wp beaver clearcache` with plugins loaded, adding `--network` on multisite where the builder supports it. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
+    Page builders store generated CSS that still points at the old URLs after an import. The CLI rebuilds or clears it for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
 
     Maintenance mode is lifted after this step, or as soon as the import or a later step fails.
   </Step>

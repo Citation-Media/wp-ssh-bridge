@@ -119,7 +119,7 @@ Never put `clone_db_password` in a committed config file, and never put private 
 | `local_url` | `WP_SSH_PULL_LOCAL_URL` | Local URL for the post-pull search-replace. Only needed to override the detected value. For `clone`, the target site URL; without it or a pull domain mapping, the clone keeps the source URL. |
 | `clone_images` | `WP_SSH_PULL_CLONE_IMAGES` | Include `wp-content/uploads` during a pull. Defaults to `false`. |
 | `skip_search_replace` | `WP_SSH_PULL_SKIP_SEARCH_REPLACE`, `WP_SSH_PUSH_SKIP_SEARCH_REPLACE` | Skip URL replacement after a pull or push. |
-| `skip_cache_rebuild` | `WP_SSH_SKIP_CACHE_REBUILD` | Skip rebuilding Elementor, Bricks, and Beaver Builder CSS after a pull, clone, or push. |
+| `skip_cache_rebuild` | `WP_SSH_SKIP_CACHE_REBUILD` | Skip rebuilding Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi CSS after a pull, clone, or push. |
 | `db_reset` | `WP_SSH_DB_RESET` | Which tables a pull or clone removes after the import when the imported database does not contain them: `database` (every such table in the database), `installation` (only the tables of the installation the `wp-config.php` described), or `none` (keep them and report). A pull defaults to `database` in DDEV and wp-env and to `installation` in standalone mode; a clone defaults to `installation`. A native `ddev pull` always empties the database. Details in [Pull](/docs/commands/pull#what-happens-in-order) and [Clone](/docs/commands/clone#replacing-an-existing-installation). |
 | `plugin_remove_file` | `WP_SSH_PULL_PLUGIN_REMOVE_FILE` | Path to a project-specific plugin block list, added to the built-in defaults. |
 
