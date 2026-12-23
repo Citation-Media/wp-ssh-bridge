@@ -4,6 +4,10 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
+
 ## [0.10.0] - 2026-11-05
 
 ### Added

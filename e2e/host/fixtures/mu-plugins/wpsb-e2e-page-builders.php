@@ -17,6 +17,15 @@ WP_CLI::add_command(
 	}
 );
 
+// `wp acss css regenerate` always succeeds.
+WP_CLI::add_command(
+	'acss css regenerate',
+	static function () {
+		update_option( 'wpsb_e2e_acss_regenerated', gmdate( 'c' ), false );
+		WP_CLI::success( 'Automatic.css regenerated (wp-ssh-bridge E2E stand-in).' );
+	}
+);
+
 // `wp bricks regenerate_assets` exists only when a scenario asks for a
 // failing builder, so the CLI's warning path can be observed. Otherwise the
 // command stays unregistered, which the CLI skips silently.

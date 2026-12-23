@@ -132,7 +132,7 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
     Plugins on the block list that are actually installed are deactivated and deleted through WP-CLI. Skipped in wp-env projects with mounts, where those directories are your own working tree.
   </Step>
   <Step title="Page builder CSS">
-    Page builders store generated CSS that still points at the old URLs after an import. The CLI runs `wp elementor flush-css`, `wp bricks regenerate_assets`, and `wp beaver clearcache` with plugins loaded, adding `--network` on multisite where the builder supports it. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
+    Page builders store generated CSS that still points at the old URLs after an import. The CLI rebuilds or clears it for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
 
     Maintenance mode is lifted after this step, or as soon as the import or a later step fails.
   </Step>
