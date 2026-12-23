@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
+SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -41,6 +41,7 @@ describe_scenario() {
         pseudonymize-fails-closed) echo "a failing filter leaves nothing behind, on this machine or on the source" ;;
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
+        push-keeps-uploads) echo "a file push keeps uploads a pull left out, and mirrors them with --clone-images" ;;
         local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
         local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
@@ -341,6 +342,34 @@ scenario_push_keeps_maintenance() {
     expect_no_output "Could not disable remote maintenance mode"
     expect_no_path target /var/www/site/.maintenance
     expect_eq "home on the target is the push URL" "$(option target abc_ home)" https://target.wpsb.test
+}
+
+scenario_push_keeps_uploads() {
+    seed source workstation target-site
+    local site=/var/www/site uploads=wp-content/uploads/2026/09
+    in_machine target sh -c "cd $site && mkdir -p $uploads && printf x > $uploads/target.jpg && printf x > stale.txt"
+    local status=0
+    pull_workstation || status=$?
+    expect_ok "pull without uploads succeeds" "$status"
+    expect_no_path workstation /work/public/$uploads/wpsb-e2e.txt
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push without local uploads succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_no_path target "$site/stale.txt"
+
+    in_machine workstation sh -c "mkdir -p /work/public/$uploads && printf y > /work/public/$uploads/new.jpg"
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push with a new upload succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
+
+    status=0
+    cli workstation /work push --silent --skip-db --clone-images || status=$?
+    expect_ok "file push with --clone-images succeeds" "$status"
+    expect_no_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
 }
 
 scenario_push_prefix_mismatch() {
