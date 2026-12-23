@@ -1,6 +1,6 @@
 module github.com/Citation-Media/wp-ssh-bridge
 
-go 1.25
+go 1.25.0
 
 require (
 	github.com/klauspost/pgzip v1.2.6
