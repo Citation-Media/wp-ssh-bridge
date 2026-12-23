@@ -16,7 +16,7 @@ permissions:
 
 env:
   APP_NAME: wp-ssh-bridge
-  GO_VERSION: "1.24.x"
+  GO_VERSION: "1.27.x"
 
 jobs:
   test:
