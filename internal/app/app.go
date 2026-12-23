@@ -104,6 +104,7 @@ Common flags:
   --force-scp                Use scp/tar instead of rsync even when rsync is available
   --skip-maintenance-mode    Skip enabling WordPress maintenance mode during write operations
   --skip-cache-rebuild       Skip rebuilding page builder CSS after the database transfer
+  --skip-placeholders        Pull only; leave images the pull skips missing instead of showing placeholders
   --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
   --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
   --allow-pseudonymized-push Push only; overwrite the target although the local database holds pseudonyms
@@ -249,6 +250,9 @@ func (a *App) commandClone(args []string) error {
 	if opts.AllowPseudonymized {
 		return errors.New("--allow-pseudonymized-push only applies to push")
 	}
+	if opts.SkipPlaceholders {
+		return errors.New("--skip-placeholders only applies to pull; a clone always copies uploads")
+	}
 	opts.Clone = true
 
 	runtime, err := a.resolveRuntime(opts.ProjectRoot, opts.Integration, opts.ConfigFile)
@@ -323,6 +327,9 @@ func (a *App) commandPush(args []string) error {
 	}
 	if opts.SkipPseudonymize {
 		return errors.New("--skip-pseudonymize only applies to pull")
+	}
+	if opts.SkipPlaceholders {
+		return errors.New("--skip-placeholders only applies to pull")
 	}
 	if opts.DBReset != "" {
 		return errors.New("--db-reset only applies to pull and clone; a push replaces only the tables it uploads")
@@ -1007,6 +1014,7 @@ type configOptions struct {
 	LocalURL            string
 	SkipSearchReplace   bool
 	SkipCacheRebuild    bool
+	SkipPlaceholders    bool
 	SkipPseudonymize    bool
 	AllowPseudonymized  bool
 	DBReset             string
@@ -1055,6 +1063,7 @@ func parseConfigCommand(name string, args []string, stderr io.Writer) (configOpt
 	fs.StringVar(&opts.Integration, "integration", "", "pin the runtime: ddev, wp-env, or standalone")
 	fs.BoolVar(&opts.SkipSearchReplace, "skip-search-replace", false, "skip URL search-replace")
 	fs.BoolVar(&opts.SkipCacheRebuild, "skip-cache-rebuild", false, "skip rebuilding page builder CSS after the database transfer")
+	fs.BoolVar(&opts.SkipPlaceholders, "skip-placeholders", false, "leave images the pull skips missing instead of showing placeholders")
 	fs.BoolVar(&opts.SkipPseudonymize, "skip-pseudonymize", false, "pull only; transfer real personal data, after a typed confirmation in a terminal")
 	fs.BoolVar(&opts.AllowPseudonymized, "allow-pseudonymized-push", false, "push only; overwrite the target although the local database holds pseudonyms")
 	fs.StringVar(&opts.DBReset, "db-reset", "", "tables to remove after the import when the dump does not contain them: database, installation, or none")
@@ -1222,6 +1231,9 @@ func (opts configOptions) apply(cfg Config) Config {
 	}
 	if opts.SkipCacheRebuild {
 		cfg.SkipCacheRebuild = true
+	}
+	if opts.SkipPlaceholders {
+		cfg.SkipPlaceholders = true
 	}
 	if opts.DBReset != "" {
 		cfg.DBReset = opts.DBReset

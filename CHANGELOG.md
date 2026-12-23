@@ -4,6 +4,10 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Show placeholder images for the uploads a pull leaves out, so layouts hold together without `--clone-images`. A small must-use plugin in the local copy answers requests for missing images in exactly the size the page expects, in the site's main color with its logo, or the site title when there is none. The pull downloads the original files of the logo and the site icon for this; the database stays unchanged and no other images are stored. A push never sends the plugin, and a pull with `--clone-images` removes it. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
+
 ## [0.10.0] - 2026-11-05
 
 ### Added

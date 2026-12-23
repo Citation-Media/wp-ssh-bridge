@@ -131,6 +131,9 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
   <Step title="Plugin cleanup">
     Plugins on the block list that are actually installed are deactivated and deleted through WP-CLI. Skipped in wp-env projects with mounts, where those directories are your own working tree.
   </Step>
+  <Step title="Placeholder images">
+    When uploads were left out, the pull sets up [placeholders](#placeholder-images) for the missing images and downloads the site's logo.
+  </Step>
   <Step title="Page builder CSS">
     Page builders store generated CSS that still points at the old URLs after an import. The CLI runs `wp elementor flush-css`, `wp bricks regenerate_assets`, and `wp beaver clearcache` with plugins loaded, adding `--network` on multisite where the builder supports it. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
 
@@ -152,7 +155,7 @@ wp-content/upgrade/                WordPress update staging
 wp-content/updraft/                UpdraftPlus backups
 wp-content/ai1wm-backups/          All-in-One WP Migration backups
 wp-content/languages/wpml/queue/   WPML translation queue
-wp-content/uploads/                unless --clone-images
+wp-content/uploads/                unless --clone-images; the site logo and icon still arrive
 *.log                              at any depth in the WordPress tree
 blocked plugin directories         from the block list
 ```
@@ -173,6 +176,22 @@ uploads/wp-personal-data-exports/  WordPress privacy exports
 
 In DDEV mode, the file sync leaves `wp-config.php` out. The CLI reads the source's file over SSH and writes only the sanitised result: database settings are removed, and the values of salts and of constants, variables, and array keys named like secrets, such as `*_KEY`, `*_SECRET`, `*_PASS`, or `*_TOKEN`, are replaced. The database password does not reach a file on your machine, even if the sync fails. The file is code, so this cannot be complete: a secret under a neutral name, or in a file it includes, stays. In standalone and wp-env mode the file is preserved, because the local one already carries working database credentials. Every pull except a clone also leaves out copies such as `wp-config.php.bak` and `.env`, and keeps your local ones.
 
+## Placeholder images
+
+Without `--clone-images` the database refers to images your local copy does not have. So that layouts still hold together, the pull writes a small must-use plugin, `wp-content/mu-plugins/wp-ssh-bridge-placeholders.php`, that answers requests for missing images below `wp-content/uploads`:
+
+- Every placeholder has the size the page expects. It comes from the file name, such as `photo-300x200.jpg`, or from the media library, and is 1200 × 800 when neither knows it.
+- It is filled with the site's main color, from Elementor's global colors, the theme's `primary_color`, `accent_color`, or `link_color` setting, or a `primary`, `brand`, or `accent` color in `theme.json`. Without one of these it is gray.
+- It shows the site's logo, or else the site icon, or else the site title. The pull downloads the original files of the logo and icon for this.
+
+The images are drawn on request and not stored, and the database is not changed. An image that exists locally is always served as it is. A push never sends the plugin, and the next pull with `--clone-images` removes it. If your repository tracks `wp-content/mu-plugins`, add the file to `.gitignore`.
+
+Switch the placeholders off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`; the next pull then removes the plugin too.
+
+:::note
+The web server has to pass requests for missing files to WordPress. DDEV does, and so does Apache with the `.htaccess` WordPress writes for pretty permalinks. Code that opens image files directly on disk, such as a PDF generator, still finds them missing.
+:::
+
 ## Flags
 
 | Flag | Effect |
@@ -186,6 +205,7 @@ In DDEV mode, the file sync leaves `wp-config.php` out. The CLI reads the source
 | `--skip-search-replace` | Leave URLs untouched after the import. |
 | `--skip-maintenance-mode` | Do not enable WordPress maintenance mode during the import. |
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the import. |
+| `--skip-placeholders` | Leave images the pull skips missing instead of showing [placeholders](#placeholder-images). |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Defaults to `database` in DDEV and wp-env and `installation` in standalone mode. |
 | `--skip-pseudonymize` | Transfer real personal data instead of [pseudonyms](/docs/pseudonymization), after a person types `real data` at a terminal. `--yes` and `--silent` do not answer this, and without a terminal the pull stops. |
 | `--force-scp` | Use the tar-over-SSH transport even when rsync is available. |

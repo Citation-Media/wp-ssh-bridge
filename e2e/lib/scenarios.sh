@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
+SUITE_CONTAINERS="pull pull-placeholders pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -21,6 +21,7 @@ BLOCKED_SAMPLE=$(grep -v -e '^#' -e '^$' "$E2E_DIR/host/fixtures/blocked-plugins
 describe_scenario() {
     case "$1" in
         pull) echo "standalone pull: prefix alignment, installation-only export, table cleanup, URLs, blocked plugins, uploads" ;;
+        pull-placeholders) echo "images left out get placeholders, the logo arrives, a push leaves the plugin out" ;;
         pull-db-reset-none) echo "db_reset none keeps the old local installation's tables" ;;
         pull-legacy) echo "pull through a host without rsync, with exec() disabled and legacy MariaDB names" ;;
         page-builders) echo "cache rebuild runs, a failing builder only warns, --skip-cache-rebuild skips it" ;;
@@ -235,6 +236,57 @@ scenario_pull() {
     expect_blocked_plugins_cleaned workstation workstation /work/public
     expect_path workstation /work/public/wp-content/uploads/2026/09/wpsb-e2e.txt
     expect_path workstation /work/public/wp-content/mu-plugins/wpsb-e2e-page-builders.php
+}
+
+# Requests a path below the workstation's uploads through a real web server.
+workstation_upload() { # path
+    # shellcheck disable=SC2016 # expanded inside the container
+    in_machine workstation sh -c '
+        cat > /tmp/wpsb-router.php <<"PHP"
+<?php
+if ( is_file( $_SERVER["DOCUMENT_ROOT"] . strtok( $_SERVER["REQUEST_URI"], "?" ) ) ) {
+    return false;
+}
+require $_SERVER["DOCUMENT_ROOT"] . "/index.php";
+PHP
+        php -S 127.0.0.1:8099 -t /work/public /tmp/wpsb-router.php > /dev/null 2>&1 &
+        server=$!
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -s -o /dev/null http://127.0.0.1:8099/license.txt && break
+            sleep 1
+        done
+        curl -s "http://127.0.0.1:8099/wp-content/uploads/$1"
+        kill "$server"
+    ' sh "$1"
+}
+
+scenario_pull_placeholders() {
+    seed source workstation target-site
+    local status=0 photo logo svg plugin=wp-content/mu-plugins/wp-ssh-bridge-placeholders.php
+    pull_workstation || status=$?
+    expect_ok "pull succeeds" "$status"
+    photo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%photo%'")
+    logo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%logo%'")
+    expect_path workstation "/work/public/$plugin"
+    expect_path workstation "/work/public/wp-content/uploads/$logo"
+    expect_no_path workstation "/work/public/wp-content/uploads/$photo"
+
+    svg=$(workstation_upload "${photo%.png}-300x200.png")
+    case "$svg" in
+        "<svg "*'width="300" height="200"'*"data:image/png;base64,"*) pass "a missing image is answered in its size, with the logo" ;;
+        *) fail "a missing image is answered in its size, with the logo" "got: $(printf '%.200s' "$svg")" ;;
+    esac
+
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push succeeds" "$status"
+    expect_no_path target "/var/www/site/$plugin"
+
+    status=0
+    pull_workstation --clone-images || status=$?
+    expect_ok "pull with uploads succeeds" "$status"
+    expect_no_path workstation "/work/public/$plugin"
+    expect_path workstation "/work/public/wp-content/uploads/$photo"
 }
 
 scenario_pull_db_reset_none() {

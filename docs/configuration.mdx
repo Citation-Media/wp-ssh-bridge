@@ -54,6 +54,7 @@ push_url: "https://staging.example.com"        # strongly recommended
 local_wp_path: "."                             # relative to the project root
 local_url: "https://example.ddev.site"         # only to override what is detected
 clone_images: false                            # include wp-content/uploads on pull
+skip_placeholders: false                       # no placeholders for images left out of a pull
 skip_search_replace: false
 skip_cache_rebuild: false                      # page builder CSS after pull, clone, push
 db_reset: "installation"                       # optional: database, installation, or none
@@ -117,6 +118,7 @@ Never put `clone_db_password` in a committed config file, and never put private 
 | `local_wp_path` | `WP_SSH_LOCAL_WP_PATH` or `WP_SSH_PULL_LOCAL_WP_PATH` | Local WordPress root, relative to the project. Set it when WordPress lives in `web`, `public`, or similar. |
 | `local_url` | `WP_SSH_PULL_LOCAL_URL` | Local URL for the post-pull search-replace. Only needed to override the detected value. For `clone`, the target site URL; without it or a pull domain mapping, the clone keeps the source URL. |
 | `clone_images` | `WP_SSH_PULL_CLONE_IMAGES` | Include `wp-content/uploads` during a pull. Defaults to `false`. |
+| `skip_placeholders` | `WP_SSH_SKIP_PLACEHOLDERS` | Leave images a pull skips missing instead of showing [placeholders](/docs/commands/pull#placeholder-images). |
 | `skip_search_replace` | `WP_SSH_PULL_SKIP_SEARCH_REPLACE`, `WP_SSH_PUSH_SKIP_SEARCH_REPLACE` | Skip URL replacement after a pull or push. |
 | `skip_cache_rebuild` | `WP_SSH_SKIP_CACHE_REBUILD` | Skip rebuilding Elementor, Bricks, and Beaver Builder CSS after a pull, clone, or push. |
 | `db_reset` | `WP_SSH_DB_RESET` | Which tables a pull or clone removes after the import when the imported database does not contain them: `database` (every such table in the database), `installation` (only the tables of the installation the `wp-config.php` described), or `none` (keep them and report). A pull defaults to `database` in DDEV and wp-env and to `installation` in standalone mode; a clone defaults to `installation`. A native `ddev pull` always empties the database. Details in [Pull](/docs/commands/pull#what-happens-in-order) and [Clone](/docs/commands/clone#replacing-an-existing-installation). |
@@ -395,6 +397,7 @@ wp-ssh-bridge plugins remove
 | `--local-wp-path` | `local_wp_path` | Local WordPress root, relative to the project root or absolute. |
 | `--local-url` | `local_url` | Local URL for the search-replace, or the target URL of a clone. |
 | `--clone-images` | `clone_images` | Include `wp-content/uploads` during a pull. |
+| `--skip-placeholders` | `skip_placeholders` | Pull only. Leave images the pull skips missing instead of showing [placeholders](/docs/commands/pull#placeholder-images). |
 | `--skip-search-replace` | `skip_search_replace` | Leave URLs untouched after the import. |
 | `--plugin-remove-file` | `plugin_remove_file` | Project-specific plugin block list, added to the built-in defaults. |
 

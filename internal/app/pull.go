@@ -353,7 +353,11 @@ func (a *App) postPull(ctx context.Context, adapter runtimeAdapter, cfg Config, 
 	if err := a.replaceSiteURLs(ctx, projectRoot, cfg); err != nil {
 		return err
 	}
-	return a.removeBlockedPlugins(ctx, projectRoot, cfg, "")
+	if err := a.removeBlockedPlugins(ctx, projectRoot, cfg, ""); err != nil {
+		return err
+	}
+	a.updatePlaceholders(ctx, projectRoot, cfg)
+	return nil
 }
 
 // runPostPullHooks runs the runtime's dev-mode rewrites, such as the DDEV wp-config.php
@@ -425,6 +429,7 @@ func buildRsyncExcludes(projectRoot string, cfg Config, leaveOutWPConfig bool, c
 		".ddev/",
 		".wp-ssh/",
 		"wp-config-ddev.php",
+		placeholderPluginPath,
 		"wp-content/cache/",
 		"wp-content/upgrade/",
 		"wp-content/updraft/",

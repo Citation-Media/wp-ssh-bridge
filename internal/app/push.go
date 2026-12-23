@@ -273,6 +273,7 @@ func buildPushRsyncExcludes() []string {
 		".wp-ssh/",
 		"wp-config.php",
 		"wp-config-ddev.php",
+		placeholderPluginPath,
 	}
 }
 

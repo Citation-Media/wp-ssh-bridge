@@ -69,8 +69,9 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     9. Rewrite `wp-config.php` URL constants for the local environment, except in wp-env.
     10. Search-replace URLs and multisite domains, per blog and in the `site` and `blogs` tables.
     11. Deactivate and delete blocked plugins that are actually installed.
-    12. Rebuild page builder CSS for Elementor, Bricks, and Beaver Builder when installed. Failures are warnings only.
-    13. Disable maintenance mode, including after a failed step.
+    12. Set up [placeholder images](/docs/commands/pull#placeholder-images) and download the site logo, unless uploads were pulled. Failures are warnings only.
+    13. Rebuild page builder CSS for Elementor, Bricks, and Beaver Builder when installed. Failures are warnings only.
+    14. Disable maintenance mode, including after a failed step.
 
     This is the direct `wp-ssh-bridge pull`. A native `ddev pull wp-ssh` lets DDEV import the dump itself, so it runs without maintenance mode and always empties the database first; the prefix, URL, plugin, and page builder steps are the same.
 
@@ -82,7 +83,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
     3. Enable maintenance mode on the target for the whole operation, when a WordPress site is already installed there.
     4. Export the local installation's tables with WP-CLI, afresh on every run.
     5. Upload the dump and import it on the target with remote WP-CLI. The target's current URL is captured beforehand when `push_url` is not set.
-    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, `.ddev/`, `.git/`, and `.wp-ssh/`.
+    6. Sync files to the remote root, excluding `wp-config.php`, `wp-config-ddev.php`, the [placeholder image](/docs/commands/pull#placeholder-images) plugin, `.ddev/`, `.git/`, and `.wp-ssh/`.
     7. Search-replace URLs on the target, including the multisite domain tables.
     8. Rebuild page builder CSS on the target for Elementor, Bricks, and Beaver Builder when installed. Failures are warnings only.
     9. Disable maintenance mode, including after a failed step.

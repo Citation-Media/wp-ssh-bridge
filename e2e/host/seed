@@ -68,6 +68,14 @@ seed_source() {
     mkdir -p wp-content/uploads/2026/09
     printf 'uploaded on the source\n' > wp-content/uploads/2026/09/wpsb-e2e.txt
 
+    # A logo and a photo in the media library: a pull without uploads brings
+    # the logo only and answers for the photo with a placeholder.
+    php -r 'file_put_contents("/tmp/wpsb-logo.png", base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="));'
+    cp /tmp/wpsb-logo.png /tmp/wpsb-photo.png
+    wp theme mod set custom_logo "$(command wp media import /tmp/wpsb-logo.png --porcelain)"
+    wp media import /tmp/wpsb-photo.png
+    rm -f /tmp/wpsb-logo.png /tmp/wpsb-photo.png
+
     # A plugin table of this installation: exported.
     wp db query "CREATE TABLE abc_wpsb_log (id INT PRIMARY KEY, note VARCHAR(64)); INSERT INTO abc_wpsb_log VALUES (1, 'belongs to the source site');"
 

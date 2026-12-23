@@ -34,6 +34,7 @@ type Config struct {
 	PushDomainReplacements []DomainReplacement
 	SkipSearchReplace      bool
 	SkipCacheRebuild       bool
+	SkipPlaceholders       bool
 	DBReset                string
 	CloneDBHost            string
 	CloneDBName            string
@@ -200,6 +201,8 @@ func readConfigFile(path string) (Config, error) {
 			cfg.SkipSearchReplace = parseBool(value)
 		case "skip_cache_rebuild":
 			cfg.SkipCacheRebuild = parseBool(value)
+		case "skip_placeholders":
+			cfg.SkipPlaceholders = parseBool(value)
 		case "db_reset":
 			cfg.DBReset = value
 		case "clone_db_host":
@@ -399,6 +402,7 @@ func writeConfigFile(path string, cfg Config, defaults Config) error {
 	writeDomainReplacements(&body, "push_domain_replacements", cfg.PushDomainReplacements)
 	writeBoolValue(&body, "skip_search_replace", cfg.SkipSearchReplace, defaults.SkipSearchReplace)
 	writeBoolValue(&body, "skip_cache_rebuild", cfg.SkipCacheRebuild, defaults.SkipCacheRebuild)
+	writeBoolValue(&body, "skip_placeholders", cfg.SkipPlaceholders, defaults.SkipPlaceholders)
 	writeStringValue(&body, "db_reset", cfg.DBReset, defaults.DBReset)
 	writeStringValue(&body, "clone_db_host", cfg.CloneDBHost, defaults.CloneDBHost)
 	writeStringValue(&body, "clone_db_name", cfg.CloneDBName, defaults.CloneDBName)
@@ -520,6 +524,9 @@ func (cfg *Config) applyEnv(env []string) {
 	}
 	if value, ok := values["WP_SSH_SKIP_CACHE_REBUILD"]; ok {
 		cfg.SkipCacheRebuild = parseBool(value)
+	}
+	if value, ok := values["WP_SSH_SKIP_PLACEHOLDERS"]; ok {
+		cfg.SkipPlaceholders = parseBool(value)
 	}
 }
 
@@ -805,6 +812,7 @@ func (cfg Config) envArgs() string {
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_PULL_SKIP_SEARCH_REPLACE=%t", cfg.SkipSearchReplace))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_PUSH_SKIP_SEARCH_REPLACE=%t", cfg.SkipSearchReplace))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_SKIP_CACHE_REBUILD=%t", cfg.SkipCacheRebuild))
+	pairs = append(pairs, fmt.Sprintf("WP_SSH_SKIP_PLACEHOLDERS=%t", cfg.SkipPlaceholders))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_SKIP_PSEUDONYMIZE=%t", cfg.SkipPseudonymize))
 	pairs = append(pairs, fmt.Sprintf("WP_SSH_ALLOW_PSEUDONYMIZED_PUSH=%t", cfg.AllowPseudonymizedPush))
 
@@ -894,6 +902,7 @@ func mergeConfig(base Config, overlay Config) Config {
 	base.CloneImages = overlay.CloneImages || base.CloneImages
 	base.SkipSearchReplace = overlay.SkipSearchReplace || base.SkipSearchReplace
 	base.SkipCacheRebuild = overlay.SkipCacheRebuild || base.SkipCacheRebuild
+	base.SkipPlaceholders = overlay.SkipPlaceholders || base.SkipPlaceholders
 	if overlay.PseudonymizeEmailDomain != "" {
 		base.PseudonymizeEmailDomain = overlay.PseudonymizeEmailDomain
 	}
