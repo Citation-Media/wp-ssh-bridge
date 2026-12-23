@@ -155,7 +155,7 @@ func (a *App) filesPull(ctx context.Context, projectRoot string, cfg Config, lea
 	}
 
 	destination := localWPRoot(projectRoot, cfg)
-	if err := os.MkdirAll(destination, 0o755); err != nil {
+	if err := prepareFilesPull(destination, cfg, clone); err != nil {
 		return err
 	}
 
@@ -184,6 +184,19 @@ func (a *App) filesPull(ctx context.Context, projectRoot string, cfg Config, lea
 	})
 }
 
+// prepareFilesPull creates the destination. Placeholders of an earlier pull go when real
+// images are about to arrive, whose transfer must not write through the links, or when they
+// are no longer wanted.
+func prepareFilesPull(destination string, cfg Config, clone bool) error {
+	if err := os.MkdirAll(destination, 0o755); err != nil {
+		return err
+	}
+	if !clone && !cfg.CloneImages && !cfg.SkipPlaceholders {
+		return nil
+	}
+	return removePlaceholders(filepath.Join(destination, filepath.FromSlash(uploadsDirectory)))
+}
+
 // filesPullTar syncs the remote WordPress tree using a tar pipe over SSH.
 // The tar step itself only adds or updates files; when cleanTarget is set the destination
 // was already emptied by cleanCloneTarget before this runs (there is no rsync --delete
@@ -195,7 +208,7 @@ func (a *App) filesPullTar(ctx context.Context, projectRoot string, cfg Config, 
 	}
 
 	destination := localWPRoot(projectRoot, cfg)
-	if err := os.MkdirAll(destination, 0o755); err != nil {
+	if err := prepareFilesPull(destination, cfg, clone); err != nil {
 		return err
 	}
 

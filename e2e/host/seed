@@ -68,6 +68,11 @@ seed_source() {
     mkdir -p wp-content/uploads/2026/09
     printf 'uploaded on the source\n' > wp-content/uploads/2026/09/wpsb-e2e.txt
 
+    # A logo, a site icon, and a photo in the media library, with content that
+    # shows the photo the way WordPress, Elementor, and a serialized option
+    # store it, next to an image on another server.
+    wp eval-file "$FIXTURES/media-data.php"
+
     # A plugin table of this installation: exported.
     wp db query "CREATE TABLE abc_wpsb_log (id INT PRIMARY KEY, note VARCHAR(64)); INSERT INTO abc_wpsb_log VALUES (1, 'belongs to the source site');"
 
@@ -98,6 +103,7 @@ seed_source_multisite() {
     wp super-admin add canarynetwork
     wp site create --slug=second --title="Second" --email=canary-network@realmail.test
     wp eval-file "$FIXTURES/multisite-data.php"
+    wp eval-file "$FIXTURES/media-data.php" 2
 }
 
 seed_target() {

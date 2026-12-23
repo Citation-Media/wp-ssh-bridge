@@ -42,6 +42,8 @@ There is no key or password option, by design. Configure access in `~/.ssh/confi
 | --- | --- | --- |
 | `local WordPress files are not writable at <path>` | Ownership or permissions on the local WordPress directory. | The error prints the path and, on Linux and WSL, the `chown` command that fixes it. |
 | `local WordPress path <path> is outside the wp-env tree` | `local_wp_path` points outside the mounted tree, so files and WP-CLI would target different installations. | Clear `local_wp_path` and let wp-env report the root. |
+| Images are missing or answer `403` although the pull created stand-ins | The web server does not follow symbolic links. | In Apache, set `Options FollowSymLinks` for the site, or pull with `--clone-images`. See [Placeholder images](/docs/commands/pull#placeholder-images). |
+| `Could not create placeholder images` | WP-CLI could not run `wp eval` on the source, for example because its `wp-cli.yml` disables it. The pull itself is complete. | Allow `eval`, pull with `--clone-images`, or switch the step off with `--skip-placeholders`. |
 | Files pulled but the site does not see them | In wp-env, a bind mount is shadowing the pulled path. | Expected. Those paths are excluded; see the wp-env section below. |
 
 ## Transports

@@ -6,6 +6,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ### Added
 
+- Put stand-ins in the place of the images a pull leaves out, so layouts hold together without `--clone-images`. Each one is a link under the original name to a generated image in the right size and file type, in the site's main color with its logo, so the database stays unchanged and a large media library takes hardly any space. The site logo, the site icon, small images, SVGs, and icon fonts arrive for real. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
+- A push after such a pull leaves the stand-ins out and deletes no uploads on the target, not even with `--clone-images`.
 - Log in right after a pseudonymized pull. In DDEV and wp-env, a pull now creates a local administrator with the login `admin` and the password `admin`, because no production login works in a pseudonymized copy; on multisite it is a super admin. Choose another account with `local_admin: "login:password"`, `--local-admin`, or `WP_SSH_LOCAL_ADMIN`, or switch it off with `none`. Standalone mode creates one only when you set it, since the directory may belong to a reachable server. A clone and a pull of real data never create it, and a push locks its password. See [Log in after a pull](https://wp-ssh-bridge.citation.media/docs/pseudonymization#log-in-after-a-pull).
 - Rebuild the generated CSS of more page builders after a `pull`, `clone`, or `push`: Automatic.css 4, Breakdance, Oxygen 6, and Spectra through their WP-CLI commands, and Divi by emptying `wp-content/et-cache/`, which Divi fills again on the next visit. Elementor, Bricks, and Beaver Builder were covered before. `--skip-cache-rebuild` turns all of them off. See [Page builder CSS](https://wp-ssh-bridge.citation.media/docs/commands/clone#page-builder-css).
 
@@ -24,7 +26,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 ### Upgrading
 
 - A pull into DDEV or wp-env now creates an administrator with the login `admin` and the password `admin`. Set your own `local_admin`, or `none`, before you share a local site, for example through `ddev share`.
-- Older CLI versions stop with an unknown-key error on a config that uses `local_admin`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
+- Older CLI versions stop with an unknown-key error on a config that uses `local_admin` or `skip_placeholders`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
+- A pull without uploads now creates symbolic links and `wp-content/uploads/wp-ssh-bridge/`. If your repository tracks `wp-content/uploads`, do not commit them, or switch them off with `skip_placeholders: true`.
 - On macOS 12 or older, stay on 0.10.0.
 
 ## [0.10.0] - 2026-11-05
