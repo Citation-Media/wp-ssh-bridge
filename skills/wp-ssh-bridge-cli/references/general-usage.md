@@ -215,7 +215,7 @@ Use these only when the user needs a partial or special operation:
 --skip-db                pull/push files only
 --skip-files             pull/push database only
 --skip-import            pull only; download DB without importing
---clone-images           include wp-content/uploads during pull
+--clone-images           include wp-content/uploads during pull; on push, delete target uploads missing locally
 --skip-placeholders      no stand-ins for images left out of a pull (config skip_placeholders)
 --skip-search-replace    skip URL replacement
 --skip-maintenance-mode  do not enable WordPress maintenance mode around the import

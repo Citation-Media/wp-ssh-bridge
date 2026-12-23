@@ -127,13 +127,16 @@ func (a *App) filesPush(ctx context.Context, projectRoot string, cfg Config, use
 	placeholders := placeholdersExist(source)
 	args := append(rsyncArchiveArgs(), "--delete", "--safe-links")
 	if placeholders {
+		if cfg.CloneImages {
+			a.UI.Warning("Placeholders stand in for images this copy does not have, so nothing is deleted from the target's uploads. Pull with --clone-images first to mirror them.")
+		}
 		// Leaving the directory out also keeps the target's images from being deleted.
 		args = append(args, "--exclude=/"+uploadsDirectory+"/")
 	}
 	for _, exclude := range buildPushRsyncExcludes() {
 		args = append(args, "--exclude="+exclude)
 	}
-	for _, rule := range filesPullLeavesOut() {
+	for _, rule := range filesPullLeavesOut(cfg) {
 		args = append(args, "--filter=P "+rule)
 		// A rule for a directory only covers the directory, and its files are at risk as soon
 		// as the local copy has that directory too.
@@ -325,8 +328,12 @@ func buildPushRsyncExcludes() []string {
 // filesPullLeavesOut names what a local copy lacks because a pull never brought it. A mirror
 // must not read that as deleted and remove it from the target. The rules only guard against
 // deletion, so such a file that does exist locally is still sent.
-func filesPullLeavesOut() []string {
-	return append(wpConfigCopies(), pseudonymizedFileExcludes()...)
+func filesPullLeavesOut(cfg Config) []string {
+	rules := append(wpConfigCopies(), pseudonymizedFileExcludes()...)
+	if !cfg.CloneImages {
+		rules = append(rules, "wp-content/uploads/")
+	}
+	return rules
 }
 
 // remoteSiteURL detects the current target URL before a database import overwrites it.

@@ -201,6 +201,8 @@ A file that exists locally is never replaced. Every pull with files renews the s
 
 Switch the stand-ins off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`; the next pull with files then removes them too. A failure to create them is a warning and does not fail the pull.
 
+None of this needs rsync. The source needs what a pull needs anyway, WP-CLI with its PHP and `tar`; nothing is installed or written there.
+
 :::note
 The web server has to follow symbolic links. DDEV and wp-env do, and so does nginx by default. Apache needs `Options FollowSymLinks` or `SymLinksIfOwnerMatch`. If your repository tracks `wp-content/uploads`, do not commit the links.
 :::

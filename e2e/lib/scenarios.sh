@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
+SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -22,6 +22,7 @@ describe_scenario() {
     case "$1" in
         pull) echo "standalone pull: prefix alignment, installation-only export, table cleanup, URLs, blocked plugins, uploads" ;;
         pull-placeholders) echo "images left out get stand-ins, the logo and icons arrive, a push sends neither links nor deletions" ;;
+        pull-placeholders-scp) echo "the same without rsync, up to the pull that brings the real images" ;;
         pull-placeholders-multisite) echo "the same in a subsite of a network" ;;
         pull-db-reset-none) echo "db_reset none keeps the old local installation's tables" ;;
         pull-legacy) echo "pull through a host without rsync, with exec() disabled and legacy MariaDB names" ;;
@@ -42,6 +43,7 @@ describe_scenario() {
         pseudonymize-fails-closed) echo "a failing filter leaves nothing behind, on this machine or on the source" ;;
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
+        push-keeps-uploads) echo "a file push keeps uploads a pull left out, and mirrors them with --clone-images" ;;
         local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
         local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
@@ -269,7 +271,7 @@ scenario_pull_placeholders() {
 
     # The target has the photo, an image this copy does not know, and nothing of the new one.
     local transport
-    for transport in "" --force-scp; do
+    for transport in "" --force-scp --clone-images; do
         in_machine target sh -c "mkdir -p $target && cd $target && printf photo > wpsb-photo.png && printf x > only-here.png && rm -f new.png"
         in_machine workstation sh -c "printf new > $library/new.png"
         status=0
@@ -293,6 +295,26 @@ scenario_pull_placeholders() {
     expect_ok "pull with uploads succeeds" "$status"
     expect_eq "the real photo is back" "$(media_file workstation "$library" wpsb-photo.png)" real
     expect_no_path workstation "/work/public/$uploads/wp-ssh-bridge"
+}
+
+scenario_pull_placeholders_scp() {
+    seed source workstation
+    local status=0 library=/work/public/wp-content/uploads/2026/09
+    pull_workstation --force-scp || status=$?
+    pull_workstation --force-scp || status=$?
+    expect_ok "two pulls succeed" "$status"
+    expect_output "scp/tar transport"
+    expect_eq "a photo has a stand-in" "$(media_file workstation "$library" wpsb-photo.png)" "link to 1600x900"
+    expect_eq "the logo arrives" "$(media_file workstation "$library" wpsb-logo.png)" real
+    expect_eq "a small image arrives" "$(media_file workstation "$library" wpsb-small.png)" real
+    status=0
+    pull_workstation --force-scp --clone-images || status=$?
+    expect_ok "pull with uploads succeeds" "$status"
+    expect_eq "the real photo is back" "$(media_file workstation "$library" wpsb-photo.png)" real
+    expect_eq "with its own contents" \
+        "$(in_machine workstation md5sum "$library/wpsb-photo.png" | cut -d ' ' -f 1)" \
+        "$(in_machine source md5sum /var/www/site/wp-content/uploads/2026/09/wpsb-photo.png | cut -d ' ' -f 1)"
+    expect_no_path workstation /work/public/wp-content/uploads/wp-ssh-bridge
 }
 
 scenario_pull_placeholders_multisite() {
@@ -326,6 +348,8 @@ scenario_pull_legacy() {
     expect_table workstation abc_options
     expect_no_table workstation abc_shop_options
     expect_path workstation /work/public/wp-includes/version.php
+    expect_eq "a photo has a stand-in" "$(media_file workstation /work/public/wp-content/uploads/2026/09 wpsb-photo.png)" "link to 1600x900"
+    expect_eq "the logo arrives" "$(media_file workstation /work/public/wp-content/uploads/2026/09 wpsb-logo.png)" real
 }
 
 scenario_page_builders() {
@@ -389,6 +413,35 @@ scenario_push_keeps_pull_omissions() {
     expect_path target "$site/$uploads/product.zip"
     expect_path target "$site/$uploads/new.zip"
     expect_no_path target "$site/stale.txt"
+}
+
+scenario_push_keeps_uploads() {
+    seed source workstation target-site
+    local site=/var/www/site uploads=wp-content/uploads/2026/09
+    in_machine target sh -c "cd $site && mkdir -p $uploads && printf x > $uploads/target.jpg && printf x > stale.txt"
+    local status=0
+    # Stand-ins would keep the last push from mirroring; pull-placeholders covers that.
+    pull_workstation --skip-placeholders || status=$?
+    expect_ok "pull without uploads succeeds" "$status"
+    expect_no_path workstation /work/public/$uploads/wpsb-e2e.txt
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push without local uploads succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_no_path target "$site/stale.txt"
+
+    in_machine workstation sh -c "mkdir -p /work/public/$uploads && printf y > /work/public/$uploads/new.jpg"
+    status=0
+    cli workstation /work push --silent --skip-db || status=$?
+    expect_ok "file push with a new upload succeeds" "$status"
+    expect_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
+
+    status=0
+    cli workstation /work push --silent --skip-db --clone-images || status=$?
+    expect_ok "file push with --clone-images succeeds" "$status"
+    expect_no_path target "$site/$uploads/target.jpg"
+    expect_path target "$site/$uploads/new.jpg"
 }
 
 scenario_push_prefix_mismatch() {

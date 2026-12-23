@@ -8,7 +8,7 @@ sidebar:
 `push` is the reverse of a pull. It exports your local database, uploads it, imports it on the target, syncs your local WordPress tree to the target's WordPress root, and rewrites URLs on the target so the site answers under its own domain.
 
 :::danger[Push overwrites the target]
-The target database is replaced and its files are mirrored with `rsync --delete`. There is no undo. Confirm the host, the remote path, and the target URL before every push, and keep a backup of the target. Never point a push at production unless that is exactly what you mean to do.
+The target database is replaced and its files are mirrored with `rsync --delete`, apart from [what a pull leaves out](#what-is-never-pushed). There is no undo. Confirm the host, the remote path, and the target URL before every push, and keep a backup of the target. Never point a push at production unless that is exactly what you mean to do.
 :::
 
 Check where a push will go before you run it: the push values in the config file, and `wp-ssh-bridge domains list` for the domain mappings. In a DDEV project, `ddev push` asks DDEV's usual question, and a direct push prints the resolved target and asks you to confirm; `--yes` or `--silent` skips that question. A standalone push has no confirmation step: without `--silent` it prompts for each push value, pre-filled from the config, and then starts. Reserve `--silent` for runs where the target is pinned in the config file.
@@ -132,9 +132,11 @@ wp-config-ddev.php    DDEV's generated config
 
 That list is deliberately short. A push is meant to make the target match your local tree, so everything else, including `wp-content/uploads` and your plugins and themes, is sent. What a pull leaves out, such as `.env`, copies of `wp-config.php`, dumps, backups, protected downloads, and form uploads, is sent if you have it locally, but not deleted from the target if you do not.
 
+The same goes for `wp-content/uploads`, which a pull leaves out by default: your new images are sent, and images that exist only on the target stay. With `clone_images: true` in the config or `--clone-images` on the push, uploads are mirrored too, so the target loses every image you do not have locally. Only use that when your local media is complete.
+
 ### Uploads after a pull without images
 
-A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. As long as they are there, a push treats `wp-content/uploads` differently from the rest: it sends the files that really exist locally, such as an image you just uploaded, leaves the stand-ins out, and deletes nothing in the target's uploads. To remove an image from the target, delete it there.
+A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placeholder-images) for the images it skipped. A push never sends them. As long as they are there, it also deletes nothing in the target's uploads, not even with `--clone-images`, because the local media is incomplete. Pull with `--clone-images` first when the uploads should be mirrored.
 
 ## Flags
 
@@ -148,6 +150,7 @@ A pull without `--clone-images` leaves [stand-ins](/docs/commands/pull#placehold
 | `--skip-maintenance-mode` | Leave the target site reachable during the push. |
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS on the target. |
 | `--allow-pseudonymized-push` | Overwrite the target although the local database holds [pseudonyms](/docs/pseudonymization#pushing-a-pseudonymized-copy) from a pull. |
+| `--clone-images` | Mirror `wp-content/uploads` too, deleting images on the target that are missing locally. |
 | `--force-scp` | Use the tar-over-SSH transport even when rsync is available. |
 | `--push-destination`, `--push-remote-path`, `--push-remote-tmp-dir`, `--push-url` | The push target. On `push`, the short forms `--destination`, `--remote-path`, and `--remote-tmp-dir` are aliases for these. |
 | `--push-user`, `--push-host`, `--push-port` | The split form of the address, aliased by `--user`, `--host`, and `--port` on `push`. Not combinable with a destination. |
