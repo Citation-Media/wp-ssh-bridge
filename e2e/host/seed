@@ -68,16 +68,20 @@ seed_source() {
     mkdir -p wp-content/uploads/2026/09
     printf 'uploaded on the source\n' > wp-content/uploads/2026/09/wpsb-e2e.txt
 
-    # A logo and a photo in the media library: a pull without uploads brings
-    # the logo only and answers for the photo with a placeholder. Created by
-    # hand, because `wp media import` needs GD or Imagick.
-    for name in logo photo; do
+    # A logo, a site icon, and a photo in the media library: a pull without
+    # uploads brings the first two and answers for the photo with a
+    # placeholder. The logo is stored as a very large upload. Created
+    # by hand, because `wp media import` needs GD or Imagick.
+    for name in logo-scaled icon photo; do
         printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' \
             | base64 -d > "wp-content/uploads/2026/09/wpsb-$name.png"
         id=$(command wp post create --post_type=attachment --post_status=inherit \
             --post_title="$name" --post_mime_type=image/png --porcelain)
         wp post meta update "$id" _wp_attached_file "2026/09/wpsb-$name.png"
-        [ "$name" = photo ] || wp theme mod set custom_logo "$id"
+        case "$name" in
+            logo-scaled) wp theme mod set custom_logo "$id" ;;
+            icon) wp option update site_icon "$id" ;;
+        esac
     done
 
     # A plugin table of this installation: exported.

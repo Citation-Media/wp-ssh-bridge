@@ -262,13 +262,19 @@ PHP
 
 scenario_pull_placeholders() {
     seed source workstation target-site
-    local status=0 photo logo svg plugin=wp-content/mu-plugins/wp-ssh-bridge-placeholders.php
+    local status=0 photo logo icon svg plugin=wp-content/mu-plugins/wp-ssh-bridge-placeholders.php
     pull_workstation || status=$?
     expect_ok "pull succeeds" "$status"
     photo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%photo%'")
     logo=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%logo%'")
+    icon=$(sql workstation "SELECT meta_value FROM abc_postmeta WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%icon%'")
     expect_path workstation "/work/public/$plugin"
     expect_path workstation "/work/public/wp-content/uploads/$logo"
+    expect_path workstation "/work/public/wp-content/uploads/$icon"
+    expect_eq "a smaller size of the logo shows the real logo" \
+        "$(workstation_upload "${logo%-scaled.png}-300x100.png" | grep -ac PNG)" 1
+    expect_eq "the 32 pixel favicon shows the real site icon" \
+        "$(workstation_upload "${icon%.png}-32x32.png" | grep -ac PNG)" 1
     expect_no_path workstation "/work/public/wp-content/uploads/$photo"
 
     svg=$(workstation_upload "${photo%.png}-300x200.png")

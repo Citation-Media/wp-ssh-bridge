@@ -182,7 +182,7 @@ Without `--clone-images` the database refers to images your local copy does not 
 
 - Every placeholder has the size the page expects. It comes from the file name, such as `photo-300x200.jpg`, or from the media library, and is 1200 × 800 when neither knows it.
 - It is filled with the site's main color, from Elementor's global colors, the theme's `primary_color`, `accent_color`, or `link_color` setting, or a `primary`, `brand`, or `accent` color in `theme.json`. Without one of these it is gray.
-- It shows the site's logo, or else the site icon, or else the site title. The pull downloads the original files of the logo and icon for this.
+- It shows the site's logo, or else the site icon, or else the site title. The pull downloads the original files of the logo and icon, so both also appear for real on the local site: requests for their smaller sizes, such as the favicon, get the original.
 
 The images are drawn on request and not stored, and the database is not changed. An image that exists locally is always served as it is. A push never sends the plugin, and the next pull with `--clone-images` removes it. If your repository tracks `wp-content/mu-plugins`, add the file to `.gitignore`.
 

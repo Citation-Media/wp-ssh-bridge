@@ -41,10 +41,15 @@ function wp_ssh_bridge_serve_placeholder() {
 		$height   = (int) $match[3];
 	}
 
-	// The pull brings the logo and the site icon, but not their smaller versions.
+	// The pull brings the logo and the site icon, but not their smaller versions. WordPress
+	// stores a very large upload as name-scaled.png, while its smaller versions keep the name.
 	$type = wp_ssh_bridge_image_type( $original );
-	if ( $original !== $file && $type && is_file( $uploads['basedir'] . '/' . $original ) ) {
-		wp_ssh_bridge_send_image( $type, file_get_contents( $uploads['basedir'] . '/' . $original ) );
+	if ( $original !== $file && $type ) {
+		foreach ( array( $original, preg_replace( '/(\.\w+)$/', '-scaled$1', $original ) ) as $candidate ) {
+			if ( is_file( $uploads['basedir'] . '/' . $candidate ) ) {
+				wp_ssh_bridge_send_image( $type, file_get_contents( $uploads['basedir'] . '/' . $candidate ) );
+			}
+		}
 	}
 
 	if ( ! $width || ! $height ) {
