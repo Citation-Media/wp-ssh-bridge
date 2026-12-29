@@ -2,18 +2,14 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
-## Unreleased
-
-- Inspect the configuration schema and redacted project settings with `config schema` and `config show`. Edit a setting with `config set` or `config unset`.
-- See installed plugins, WordPress status and available actions with `plugins list` or `plugins list --json`. Use `plugins blocked` for the complete block list. `plugins block` and `plugins unblock` change project rules without deleting or deactivating plugins.
-- Build the CLI with Blood on Linux and macOS. Mac users now need macOS 14.4 or newer on Intel and Apple Silicon. The Go implementation and `go install` have been retired. The npm package and install script still select the binary for your machine.
-- Use `domains add` for domain mappings and `clone` for host transfers. Regenerate old DDEV providers to replace retired callbacks.
-- Preview pseudonymization on an installed development database with `pseudonymize`. After checking the target and backing it up, pass `--apply URL` to rewrite it without a pull.
-
-## [0.11.0] - 2026-12-23
+## [0.11.0] - 2026-12-29
 
 ### Added
 
+- Inspect the configuration schema and redacted project settings with `config schema` and `config show`. Edit a setting with `config set` or `config unset`. See [Configuration](https://wp-ssh-bridge.citation.media/docs/configuration#inspect-and-edit-project-settings).
+- See installed plugins, WordPress status and available actions with `plugins list` or `plugins list --json`. Use `plugins blocked` for the complete block list. `plugins block` and `plugins unblock` change project rules without deleting or deactivating plugins. See [Blocked plugins](https://wp-ssh-bridge.citation.media/docs/troubleshooting/blocked-plugins).
+- Preview pseudonymization on an installed development database with `pseudonymize`. After checking the target and backing it up, pass `--apply URL` to rewrite it without a pull. See [Pseudonymize](https://wp-ssh-bridge.citation.media/docs/commands/pseudonymize).
+- Use `help pull` for grouped help, and `completion bash`, `completion zsh` or `completion fish` for shell completion. Direct transfers show progress and elapsed time in a terminal.
 - Put stand-ins in the place of the images a pull leaves out, so layouts hold together without `--clone-images`. Each one is a link under the original name to a generated image in the right size and file type, in the site's main color with its logo, so the database stays unchanged and a large media library takes hardly any space. The site logo, the site icon, small images, SVGs, and icon fonts arrive for real. Switch it off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`. See [Placeholder images](https://wp-ssh-bridge.citation.media/docs/commands/pull#placeholder-images).
 - A push after such a pull leaves the stand-ins out and deletes no uploads on the target, not even with `--clone-images`.
 - After a pseudonymized pull, log in with `admin` / `admin` in DDEV, wp-env and standalone sites with a [recognized development URL](https://wp-ssh-bridge.citation.media/docs/pseudonymization#log-in-after-a-pull). On multisite this account is a super admin. Choose another account with `local_admin`, `--local-admin`, or `WP_SSH_LOCAL_ADMIN`, or disable it with `none`. A clone and a pull of real data never create it. A push locks its password.
@@ -21,7 +17,7 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 ### Changed
 
-- Build the released binaries with Go 1.27. The macOS binaries now need macOS 13 Ventura or later. Building from source needs Go 1.25 or newer.
+- The CLI now builds with Blood on Linux and macOS for both Intel and ARM64. The npm package and install script still select the binary for your machine.
 - `push`, `pull`, and `clone` check how WP-CLI starts on a remote host once per run instead of before every remote command, and a push asks once whether the target is a multisite. This saves the most on hosts where PHP starts slowly.
 - A direct `pull` and a `clone` now replace the site URLs in the database export before the import. WP-CLI's search-replace wrote every changed row back on its own, which took most of a pull: a clone with 15,000 posts and 300,000 meta rows went from 46 to 13 seconds. Unique columns still go through WP-CLI after the import, and so does the whole database when the export cannot be read. A native `ddev pull` and a push work as before.
 - In both, each URL is replaced once, so a local host that contains the production host, as in `example.com.ddev.site`, needs no domain mapping to come out right. URLs inside serialized objects of plugin classes change too.
@@ -36,7 +32,8 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 - Standalone now also creates `admin` / `admin` when `local_url` points to `localhost`, `127.0.0.1`, `[::1]`, `*.local`, `*.test`, or `*.ddev.site`. On shared sites, set `local_admin: none` or choose private credentials before pulling. Change any existing default password before sharing a site.
 - Older CLI versions stop with an unknown-key error on a config that uses `local_admin` or `skip_placeholders`. Update the CLI in every checkout, including the project-local binary DDEV calls, before committing such a config.
 - A pull without uploads now creates symbolic links and `wp-content/uploads/wp-ssh-bridge/`. If your repository tracks `wp-content/uploads`, do not commit them, or switch them off with `skip_placeholders: true`.
-- On macOS 12 or older, stay on 0.10.0.
+- Mac users need macOS 14.4 or newer. On older versions, stay on 0.10.0.
+- Switch from `go install` to the [npm package, install script or Blood source build](https://wp-ssh-bridge.citation.media/docs/installation). Use `domains add` for domain mappings and `clone` for host transfers. Regenerate older DDEV providers with `wp-ssh-bridge provider install` to replace retired callbacks.
 
 ## [0.10.0] - 2026-11-05
 
