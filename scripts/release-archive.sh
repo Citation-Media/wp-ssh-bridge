@@ -37,7 +37,7 @@ exec clang -D_DARWIN_C_SOURCE -I"$dir/libdeflate-1.23" -L"$dir/build" "$@"
 DRIVER
         chmod +x "$prefix/cc"
         BLOOD_CC="$prefix/cc" scripts/build-blood.sh --release --target "$target"
-        lipo -verify_arch "$cpu" dist/wp-ssh-bridge
+        lipo dist/wp-ssh-bridge -verify_arch "$cpu"
         otool -l dist/wp-ssh-bridge | awk -v min="$MACOSX_DEPLOYMENT_TARGET" '$1 == "minos" && $2 == min { ok=1 } END { exit !ok }'
         if otool -L dist/wp-ssh-bridge | grep -q 'libdeflate'; then exit 1; fi
         codesign --force --sign - dist/wp-ssh-bridge
