@@ -1,0 +1,30 @@
+namespace bridge
+
+test "push URL cache applies only to its target path and login" {
+    let cfg = default_config()
+    cfg.values.insert("push_destination", "user@site.test:1234")
+    cfg.values.insert("push_remote_path", "/srv/site//")
+    let raw = push_cache_contents(cfg, " https://site.test// ")
+    assert raw == "target=user@site.test:/srv/site\nurl=https://site.test\n"
+    assert push_cached_value(cfg, raw) == "https://site.test"
+    cfg.values.insert("push_remote_path", "/srv/other")
+    assert push_cached_value(cfg, raw).is_empty()
+    cfg.values.insert("push_remote_path", "/srv/site")
+    cfg.values.insert("push_destination", "another@site.test")
+    assert push_cached_value(cfg, raw).is_empty()
+}
+
+test "push admin lock admits only valid login names and preserves the account" {
+    for name in ["admin", "_owner", "admin.1@site.test", "abc-def"] { assert push_admin_login(name) }
+    for name in ["", "-admin", ".root", "owner:x", "foo bar", "foo'bar", "a\n", "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"] {
+        assert !push_admin_login(name)
+    }
+    let sql = push_admin_query("demo_", "admin")
+    assert sql == "\nUPDATE `demo_users` SET user_pass = '!pseudonymized' WHERE user_login = 'admin';\nDELETE FROM `demo_options` WHERE option_name = 'wp_ssh_bridge_local_admin';\n"
+}
+
+test "push table selection keeps the installation and excludes unrelated tables" {
+    let output = "wp_posts\tBASE TABLE\nwp_2_options\tBASE TABLE\nwp_sub_options\tBASE TABLE\nwp_sub_users\tBASE TABLE\nx_posts\tBASE TABLE\n"
+    let tables = installation(stage_table_names(output)?, "wp_")
+    assert std.text.join(tables, ",") == "wp_posts,wp_2_options"
+}

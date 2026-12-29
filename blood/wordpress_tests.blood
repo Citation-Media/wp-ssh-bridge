@@ -1,0 +1,152 @@
+namespace bridge
+
+priv layer WordPress.Test(scenario: str): WordPress needs { std.sys.Stdio } {
+    fn run(cmd: WPCommand) -> str fails { HostError } {
+        let args = std.text.join(cmd.args, " ")
+        std.sys.Stdio.eprintln("${cmd.side} ${cmd.mode} $args")
+        if cmd.mode == "extensions-output" {
+            if scenario == "inventory" {
+                return r#"wpsb-builders={"network":true,"roots":["core","eval","beaver","acss","unknown"]}"#
+            }
+            if scenario == "empty" { return r#"wpsb-builders={"network":false,"roots":["core","eval"]}"# }
+            if scenario == "broken" { fail HostError { message: "eval disabled" } }
+        }
+        if scenario == args { fail HostError { message: "failed $args" } }
+        if args == "core is-installed --network" && scenario != "network" {
+            fail HostError { message: "probe failed" }
+        }
+        if args == "config get MULTISITE" { return scenario.clone() }
+        if args == "bricks regenerate_assets" { fail HostError { message: "is not a registered command" } }
+        if args.starts_with("beaver ") { fail HostError { message: "CSS error" } }
+        ""
+    }
+    fn clear_divi(side: str) -> bool fails { HostError } {
+        std.sys.Stdio.eprintln("$side clear-divi")
+        if scenario == "denied" { fail HostError { message: "permission denied" } }
+        scenario == "network"
+    }
+    fn report(level: str, message: str) {
+        std.sys.Stdio.eprintln("$level $message")
+    }
+}
+
+test "disabled maintenance and clean targets skip installation checks" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("") } {
+        assert activate_maintenance(.Remote, false, false)?.is_none()
+        assert activate_maintenance(.Local, false, true)?.is_none()
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert activate_maintenance(.Local, true, true)?.is_none()
+        assert std.sys.Stdio.Capture.stderr_text()? == "info Skipping local maintenance mode: --clean-target replaces the target site\n"
+    }
+}
+
+test "empty WordPress sites never activate or deactivate maintenance" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("core is-installed") } {
+        for site in [WordPressSite.Local, WordPressSite.Remote] {
+            let active = activate_maintenance(site, true, false)?
+            assert active.is_none()
+            deactivate_maintenance(active)
+        }
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert !log.contains("maintenance-mode")
+        assert log.contains("no installed WordPress site in the local WordPress root yet")
+        assert log.contains("no installed WordPress site on the push target yet")
+    }
+}
+
+priv fn failed_write() needs { WordPress } fails { HostError } {
+    let active = activate_maintenance(.Remote, true, false)?
+    defer deactivate_maintenance(active)
+    fail HostError { message: "original transfer failure" }
+}
+
+test "an activation error stops the write and never deactivates" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("maintenance-mode activate") } {
+        let error = try { failed_write()?; "" } catch { HostError { message } => message }
+        assert error == "failed maintenance-mode activate"
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("deactivate")
+    }
+}
+
+test "maintenance cleanup preserves a transfer failure even if deactivation fails" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("maintenance-mode deactivate") } {
+        let error = try { failed_write()?; "" } catch { HostError { message } => message }
+        assert error == "original transfer failure"
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log == "remote silent core is-installed\nremote filtered maintenance-mode activate\nremote silent maintenance-mode deactivate\nwarning Could not disable remote maintenance mode: failed maintenance-mode deactivate\n"
+    }
+    provide { std.sys.Stdio.Capture, WordPress.Test("") } {
+        deactivate_maintenance(activate_maintenance(.Local, true, false)?)
+        assert std.sys.Stdio.Capture.stderr_text()?.ends_with("local silent maintenance-mode deactivate\nsuccess Local maintenance mode disabled\n")
+    }
+}
+
+test "cache rebuild supports multisite, absent builders and partial failure" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("network") } {
+        rebuild_css(.Remote, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert !log.contains("config get MULTISITE")
+        assert log.contains("remote extensions elementor flush-css --network\nsuccess Remote Elementor CSS rebuilt")
+        assert log.contains("remote extensions beaver clearcache --network\nwarning Could not rebuild remote Beaver Builder CSS: CSS error")
+        assert !log.contains("Bricks")
+        for cmd in ["bricks regenerate_assets", "breakdance clear_cache", "oxygen clear_cache", "spectra regenerate-css", "acss css regenerate"] {
+            assert log.contains("remote extensions $cmd\n")
+        }
+        assert log.ends_with("success Remote Divi CSS cleared, Divi rebuilds it on the next visit\n")
+    }
+    provide { std.sys.Stdio.Capture, WordPress.Test(" YES\n") } {
+        rebuild_css(.Local, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.contains("local output config get MULTISITE")
+        assert log.contains("local extensions elementor flush-css --network")
+        assert !log.contains("Divi CSS")
+    }
+    provide { std.sys.Stdio.Capture, WordPress.Test("denied") } {
+        rebuild_css(.Local, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.contains("local extensions beaver clearcache\n")
+        assert log.ends_with("warning Could not clear local Divi CSS: permission denied\n")
+    }
+}
+
+test "skip cache rebuild suppresses all WP calls and Divi file operations" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("network") } {
+        let cfg = default_config()
+        cfg.values.insert("skip_cache_rebuild", "true")
+        rebuild_css(.Local, cfg)
+        rebuild_css(.Remote, cfg)
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "builder inventory runs only known commands, keeping warnings, network and Divi" {
+    provide { std.sys.Stdio.Capture, WordPress.Test("inventory") } {
+        rebuild_css(.Local, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert !log.contains("local silent core") && !log.contains("local output config")
+        assert log.contains("local extensions beaver clearcache --network\nwarning Could not rebuild local Beaver Builder CSS: CSS error")
+        assert log.contains("local extensions acss css regenerate\nsuccess Local Automatic.css CSS rebuilt")
+        assert !log.contains("local extensions elementor") && !log.contains("local extensions unknown")
+        assert log.ends_with("local clear-divi\n")
+    }
+    provide { std.sys.Stdio.Capture, WordPress.Test("empty") } {
+        rebuild_css(.Local, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert !log.contains("local extensions ") && log.ends_with("local clear-divi\n")
+    }
+    provide { std.sys.Stdio.Capture, WordPress.Test("broken") } {
+        rebuild_css(.Local, default_config())
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.contains("local silent core is-installed --network")
+        assert log.contains("local extensions elementor flush-css\n")
+        assert log.contains("local extensions acss css regenerate\n")
+    }
+}
+
+test "builder discovery rejects ambiguous or truncated output" {
+    let line = r#"wpsb-builders={"network":false,"roots":["core","eval","acss"]}"#
+    assert builder_inventory("warning\n$line\nnotice\n").is_some()
+    assert builder_inventory("$line\n$line").is_none()
+    assert builder_inventory("wpsb-builders={").is_none()
+    assert builder_inventory(r#"wpsb-builders={"network":false,"roots":[]}"#).is_none()
+}

@@ -1,0 +1,130 @@
+namespace bridge
+
+priv fn email_domain_ok(domain: str) -> bool {
+    if domain.is_empty() { return true }
+    if !domain.contains(".") { return false }
+    for i in 0..domain.len() {
+        let c = domain.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        if i == 0 || i + 1 == domain.len() || !(c is '-' | '.') { return false }
+    }
+    true
+}
+
+priv fn pseudonym_identifier(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    true
+}
+
+priv fn admin_ok(raw: str) -> bool {
+    if raw is "" | "none" { return true }
+    let end = raw.find(":") ?? 0
+    if end == 0 || end > 60 || end + 1 == raw.len() || has_line_break(raw) { return false }
+    for i in 0..end {
+        let c = raw.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '_' { continue }
+        if i == 0 || !(c is '.' | '@' | '-') { return false }
+    }
+    true
+}
+
+// Dropped tables use a bare table name, ruled columns and meta keys use
+// table.name. A later rule cannot undo either protection.
+priv fn project_rules(cfg: Config) -> Set<str> fails { ConfigError } {
+    let blocked: Set<str> = Set.new()
+    if cfg.rules.is_empty() { return blocked }
+    let strategies: Vec<str> = [
+        "blank", "city", "company", "email", "first_name", "full_name", "ip", "last_name",
+        "login", "phone", "postcode", "street", "text", "token", "user_agent",
+    ]
+    for rule in cfg.rules {
+        let table = rule.table
+        if !pseudonym_identifier(table) {
+            fail ConfigError { message: "pseudonymize_rules: table ${quote_yaml(table)} must contain only letters, numbers, and underscores, without the table prefix" }
+        }
+        if rule.drop != rule.columns.is_empty() {
+            fail ConfigError { message: "pseudonymize_rules: table ${quote_yaml(table)} needs either columns or drop: true" }
+        }
+        if rule.drop {
+            let _ = blocked.insert(table.clone())
+            continue
+        }
+        if !rule.user_column.is_empty() && !pseudonym_identifier(rule.user_column) {
+            fail ConfigError { message: "pseudonymize_rules: user_column ${quote_yaml(rule.user_column)} of table ${quote_yaml(table)} must contain only letters, numbers, and underscores" }
+        }
+        for raw in rule.columns.split(",") {
+            let pair = trim_space(raw)
+            let eq = pair.find("=") ?? pair.len()
+            let column = pair[0..eq]
+            if eq == pair.len() || !pseudonym_identifier(column) {
+                fail ConfigError { message: "pseudonymize_rules: table ${quote_yaml(table)} has an invalid column entry ${quote_yaml(raw)}; expected column=strategy" }
+            }
+            let strategy = pair[eq + 1..pair.len()]
+            if !strategies.contains(strategy) {
+                let allowed = std.text.join(strategies, ", ")
+                fail ConfigError { message: "pseudonymize_rules: table ${quote_yaml(table)} uses unknown strategy ${quote_yaml(strategy)}; choose one of $allowed" }
+            }
+            let _ = blocked.insert("$table.$column")
+        }
+    }
+    blocked
+}
+
+priv fn validate_kept_fields(raw: str, blocked: Set<str>) fails { ConfigError } {
+    // All syntax errors precede conflicts with configured or built-in rules.
+    let fields: Vec<str> = []
+    for item in raw.split(",") {
+        let field = trim_space(item)
+        if field.is_empty() { continue }
+        let dot = field.find(".") ?? field.len()
+        if dot + 1 >= field.len() || !pseudonym_identifier(field[0..dot]) {
+            fail ConfigError { message: "pseudonymize_keep_fields: ${quote_yaml(field)} must be table.column or table.meta_key, without the table prefix" }
+        }
+        fields.push(move field)
+    }
+    for field in fields {
+        let dot = field.find(".") ?? field.len()
+        if blocked.contains(field[0..dot]) {
+            fail ConfigError { message: "pseudonymize_keep_fields: $field cannot stay, because a pull leaves that whole table out" }
+        }
+        if blocked.contains(field) {
+            fail ConfigError { message: "pseudonymize_keep_fields: $field holds personal data by rule, so it cannot stay; pseudonymize_keep_user_ids keeps an account as it is" }
+        }
+    }
+}
+
+priv fn validate_privacy_settings(cfg: Config, holds_address: bool, adapter_fields: str) fails { ConfigError } {
+    if !email_domain_ok(value(cfg, "pseudonymize_email_domain")) {
+        fail ConfigError { message: "pseudonymize_email_domain must be a hostname with a dot, for example example.invalid" }
+    }
+    let ids = value(cfg, "pseudonymize_keep_user_ids")
+    for item in ids.split(",") {
+        let id = trim_space(item)
+        if !id.is_empty() && (std.num.parse_i64(id) ?? 0) <= 0 {
+            fail ConfigError { message: "pseudonymize_keep_user_ids must be a comma-separated list of user IDs, not ${quote_yaml(ids)}" }
+        }
+    }
+    let blocked = project_rules(cfg)?
+    if holds_address || value(cfg, "pseudonymize_keep_text").contains("@") {
+        fail ConfigError { message: "pseudonymize_keep_text cannot hold email addresses, in any spelling, which are always replaced; pseudonymize_keep_user_ids keeps an account as it is" }
+    }
+    let fields = value(cfg, "pseudonymize_keep_fields")
+    if !fields.is_empty() {
+        for line in adapter_fields.lines() { let _ = blocked.insert(line.clone()) }
+        validate_kept_fields(fields, blocked)?
+    }
+    if !admin_ok(value(cfg, "local_admin")) {
+        fail ConfigError { message: "local_admin must be login:password, for example admin:admin, or none; the login may contain letters, numbers, and _ . @ -" }
+    }
+}
+
+// Use the very same adapter and address matcher as the stream.
+priv fn validate_privacy(cfg: Config) fails { ConfigError } {
+    let address = adapter_holds_address(value(cfg, "pseudonymize_keep_text"))
+    let fields = if value(cfg, "pseudonymize_keep_fields").is_empty() { "" } else { adapter_fields() }
+    validate_privacy_settings(cfg, address, fields)?
+}

@@ -1,0 +1,73 @@
+namespace bridge
+
+priv fn sync_config_copies(mut rules: Vec<str>) {
+    for name in ["wp-config.php.*", "wp-config.php~", "wp-config*.bak", "wp-config*.old",
+        "wp-config*.orig", "wp-config*.save", "wp-config-backup*", "wp-config-old*", ".env", ".env.*"] {
+        rules.push(name.clone())
+    }
+}
+
+priv fn sync_private_files(mut rules: Vec<str>) {
+    for name in ["*.sql", "*.sql.*", "wp-content/backup-db/", "wp-content/backups/",
+        "wp-content/backups-dup-lite/", "wp-content/backups-dup-pro/", "wp-content/wpvividbackups/"] {
+        rules.push(name.clone())
+    }
+    for dir in private_upload_directories() {
+        rules.push("wp-content/uploads/$dir/")
+        rules.push("wp-content/uploads/sites/*/$dir/")
+    }
+}
+
+// Use the same slug validation as WP-CLI cleanup. Emit exclusions in file
+// order so rules from the project follow those from the embedded list.
+priv fn sync_plugin_rules(mut rules: Vec<str>, contents: [u8], source: str) fails { HostError } {
+    let at: u64 = 0
+    while at < contents.len() {
+        let end = std.bytes.find_byte(contents, at, contents.len(), '\n')
+        let slugs: Set<str> = Set.new()
+        plugin_slugs(mut slugs, contents[at..end], source)?
+        for slug in slugs.items_view() {
+            rules.push("wp-content/plugins/$slug/")
+            rules.push("wp-content/plugins/$slug.php")
+        }
+        at = end + 1
+    }
+}
+
+priv fn pull_sync_rules(s: Session) -> Vec<str> needs { std.sys.Fs } fails { HostError } {
+    let rules: Vec<str> = [
+        ".git/", ".ddev/", ".wp-ssh/", "wp-config-ddev.php", "wp-content/cache/",
+        "wp-content/upgrade/", "wp-content/updraft/", "wp-content/ai1wm-backups/", "wp-content/languages/wpml/queue/",
+    ]
+    if !s.t.clone {
+        rules.push("wp-config.php")
+        sync_config_copies(mut rules)
+        if value(s.cfg, "clone_images") != "true" { rules.push("wp-content/uploads/") }
+    }
+    if value(s.cfg, "skip_pseudonymize") != "true" { sync_private_files(mut rules) }
+    for mount in wp_env_mounts(s) { rules.push(mount.clone()) }
+    if s.t.clone { return rules }
+    sync_plugin_rules(mut rules, plugin_list(), "embedded default plugin list")?
+    let custom = value(s.cfg, "plugin_remove_file")
+    if !custom.is_empty() {
+        let path = if std.path.is_abs(custom) { custom } else { std.path.normalize(std.path.join(s.t.runtime.root, custom)) }
+        let bytes = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return rules,
+            std.sys.IoError { kind: .IsDir, .. } => fail HostError { message: "read $path: is a directory" },
+            std.sys.IoError { kind, .. } => fail local_io("open", path, kind),
+        }
+        sync_plugin_rules(mut rules, bytes, path)?
+    }
+    rules
+}
+
+priv fn push_sync_info(cfg: Config, placeholders: bool) -> FileInfo {
+    let protect: Vec<str> = []
+    sync_config_copies(mut protect)
+    sync_private_files(mut protect)
+    if value(cfg, "clone_images") != "true" { protect.push("wp-content/uploads/") }
+    FileInfo {
+        excludes: [".git/", ".ddev/", ".wp-ssh/", ".maintenance", "wp-config.php", "wp-config-ddev.php"],
+        protect, placeholders,
+    }
+}

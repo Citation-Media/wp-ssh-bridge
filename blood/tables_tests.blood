@@ -1,0 +1,29 @@
+namespace bridge
+
+test "multisite blogs are kept in scope while nested installs are separate" {
+    let names: Vec<str> = ["WP_options", "wp_USERS", "wp_12_options", "wp_shop_options", "wp_shop_users", "wp_shop_x", "other"]
+    assert std.text.join(installation(names, "wp_"), ",") == "WP_options,wp_USERS,wp_12_options"
+}
+
+test "reset scope and leftovers depend on runtime and the pre-import prefix" {
+    let i = Inventory { dump: ["wp_USERS"], existing: ["wp_users", "wp_x", "elsewhere"], previous: "wp_" }
+    assert table_plan(i, "standalone", "", false, "")?.drops.len() == 1
+    assert table_plan(i, "ddev", "", false, "")?.drops.len() == 2
+    assert table_plan(i, "wp-env", "installation", false, "")?.drops.len() == 1
+    let report = table_plan(i, "wp-env", "none", false, "")?
+    assert report.kept == 2 && report.drops.is_empty()
+}
+
+test "a clone checks targets of original writes and prefix changes before import" {
+    let i = Inventory { dump: ["a_users", "a_options"], existing: ["b_USERS"], source: "a_" }
+    assert (try table_plan(i, "standalone", "", true, "b_")).is_err()
+    i.previous = "b_"
+    assert (try table_plan(i, "standalone", "none", true, "b_")).is_err()
+    let plan = table_plan(i, "standalone", "", true, "b_")?
+    assert plan.renames.len() == 2 && plan.renames[1].destination == "b_options"
+    assert plan.drops.len() == 1 && plan.drops[0] == "b_USERS"
+    i.existing.push("A_users")
+    assert (try table_plan(i, "standalone", "", true, "b_")).is_err()
+    i.dump.push("B_users")
+    assert (try table_plan(i, "standalone", "database", true, "b_")).is_err()
+}

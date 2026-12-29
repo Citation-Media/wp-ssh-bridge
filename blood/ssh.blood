@@ -1,0 +1,179 @@
+namespace bridge
+
+priv fn random_suffix() -> str needs { std.sys.Random } fails { HostError } {
+    let seed = std.sys.Random.bytes(12) catch {
+        std.os.Errno { .. } => fail HostError { message: "could not generate a private temporary name" }
+    }
+    let id = ""
+    std.enc.push_hex(mut id, seed, seed.len())
+    id
+}
+
+priv fn ssh_port(cfg: Config, side: str) -> str {
+    let raw = value(cfg, "${side}_destination")
+    if raw.is_empty() { return value(cfg, "${side}_port") }
+    let dest = parse_destination(raw) ?? Destination {}
+    dest.port
+}
+
+priv fn ssh_key(cfg: Config, side: str) -> str {
+    "${configured_address(cfg, side)}:${ssh_port(cfg, side)}"
+}
+
+priv fn ssh_base(cfg: Config, side: str) -> Vec<str> {
+    let args: Vec<str> = ["ssh"]
+    let port = ssh_port(cfg, side)
+    if !port.is_empty() { args.push("-p"); args.push(port) }
+    for option in ["BatchMode=yes", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
+        "PubkeyAuthentication=yes", "PreferredAuthentications=publickey"] {
+        args.push("-o")
+        args.push(option.clone())
+    }
+    args
+}
+
+priv fn ssh_args(s: Session, side: str) -> Vec<str> {
+    let args = ssh_base(s.cfg, side)
+    if (try s.masters.get(ssh_key(s.cfg, side))) is .Ok(path) {
+        for arg in ["-o", "ControlMaster=no", "-o", "ControlPath=$path"] { args.push(arg.clone()) }
+    }
+    args
+}
+
+priv fn ssh_command(s: Session, side: str) -> str { std.text.join(ssh_args(s, side), " ") }
+
+priv fn ssh_argv(s: Session, side: str, script: str) -> Vec<str> {
+    let argv = ssh_args(s, side)
+    argv.push(configured_address(s.cfg, side))
+    argv.push(script.clone())
+    argv
+}
+
+priv fn remote_tool(s: Session, side: str, command: str, mode: str) -> str
+    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    run_tool(s.t.runtime.root, ssh_argv(s, side, command), mode, "remote")?
+}
+
+priv fn ssh_open(mut s: Session, side: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Env, NativeIO } fails { HostError } {
+    let key = ssh_key(s.cfg, side)
+    if s.masters.contains(key) { return }
+    if s.dir.is_empty() {
+        let path = "/tmp/wpssh-${random_suffix()?}"
+        std.sys.Fs.create_dir_mode(path, 448) catch { std.sys.IoError { .. } => return }
+        s.dir = path
+    }
+    let path = "${s.dir}/${s.masters.len()}.sock"
+    let log = "${s.dir}/master.log"
+    let argv = ssh_base(s.cfg, side)
+    for arg in ["-o", "ControlMaster=yes", "-o", "ControlPath=$path", "-o", "ControlPersist=10m", "-N", "-f"] {
+        argv.push(arg.clone())
+    }
+    argv.push(configured_address(s.cfg, side))
+    // The background master may inherit the descriptors. Capture neither
+    // stream in a pipe, which would then stay open for the entire transfer.
+    let cmd = tool_command(s.t.runtime.root, argv)
+    cmd.stdout = .Null
+    cmd.stderr = .File { path: log.clone() }
+    if std.sys.which("ssh", .AllowScripts) is .Some(program) {
+        NativeIO.on_signal(program, s.dir, path, configured_address(s.cfg, side))
+    }
+    let result = try std.sys.Process.run_status(cmd)
+    let details = std.sys.Fs.read_text(log) ?? ""
+    std.sys.Fs.remove(log) catch {
+        std.sys.IoError { .. } => ui("warning", "Could not remove the SSH log from the temporary directory")
+    }
+    let .Ok(out) = result else { fail HostError { message: "could not start ssh" } }
+    let message = tool_failure(out.status)
+    if !message.is_empty() {
+        command_text(details, "remote", true, false)
+        fail HostError { message }
+    }
+    s.masters.insert(key, path)
+}
+
+priv fn ssh_close(s: Session) needs { std.sys.Process, std.sys.Fs, NativeIO } {
+    if s.dir.is_empty() { return }
+    let closed = ""
+    for side in ["pull", "push"] {
+        let .Ok(path) = try s.masters.get(ssh_key(s.cfg, side)) else { continue }
+        if closed == path { continue }
+        let argv = ssh_base(s.cfg, side)
+        for arg in ["-o", "ControlPath=$path", "-O", "exit", configured_address(s.cfg, side)] {
+            argv.push(arg.clone())
+        }
+        let cmd = tool_command(s.t.runtime.root, argv)
+        std.sys.timeout(mut cmd, 5_000_000_000)
+        let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => continue }
+        closed = path.clone()
+    }
+    NativeIO.disarm()
+    std.sys.Fs.remove_tree(s.dir) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn scp_needed(s: Session, side: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    if s.t.scp { ui("info", "Using scp/tar transport (--force-scp)"); return true }
+    if !wp_program("rsync") {
+        ui("warning", "Local rsync not available — falling back to scp/tar transfer")
+        return true
+    }
+    if (try remote_tool(s, side, "command -v rsync >/dev/null 2>&1", "silent")).is_err() {
+        ui("warning", "Remote rsync not available — falling back to scp/tar transfer")
+        return true
+    }
+    false
+}
+
+priv fn tar_from(s: Session, command: str, directory: str)
+    needs { std.sys.Process } fails { HostError } {
+    pipe_tools(s.t.runtime.root, ssh_argv(s, "pull", command), ["tar", "-xzf", "-", "-C", directory.clone()])?
+}
+
+priv fn tar_to(s: Session, args: Vec<str>, command: str)
+    needs { std.sys.Process } fails { HostError } {
+    let argv: Vec<str> = ["tar"]
+    for arg in args { argv.push(arg.clone()) }
+    pipe_tools(s.t.runtime.root, argv, ssh_argv(s, "push", command))?
+}
+
+priv fn remote_tmp(cfg: Config, side: str) -> str {
+    let dir = trim_site_url(value(cfg, "${side}_remote_tmp_dir"))
+    if dir.is_empty() { "/tmp" } else { dir }
+}
+
+priv fn wp_prelude(s: Session, side: str) -> str {
+    let phar = shell_word("${remote_tmp(s.cfg, side)}/wp-ssh-bridge-wp-cli.phar")
+    let mode = s.modes.get(side) ?? ""
+    let start = if mode.is_empty() { wp_probe(phar) }
+        else { "WP_SSH_WP_CLI_PHAR=$phar; WP_SSH_WP_CLI_MODE='$mode'; " }
+    "$start${wp_function()}"
+}
+
+priv fn wp_start(s: Session, side: str) -> str {
+    "set -eu; cd ${shell_word(remote_path(s.cfg, side))}; ${wp_prelude(s, side)}"
+}
+
+priv fn remote_wp_script(s: Session, side: str, args: Vec<str>, extensions: bool) -> str {
+    let script = "${wp_start(s, side)} wp_ssh_wp '--allow-root'"
+    if !extensions { script.push(" '--skip-plugins' '--skip-themes'") }
+    for arg in args { script.push(" '${arg.replace("'", "'\\''")}'") }
+    script
+}
+
+priv fn remote_wp(s: Session, cmd: WPCommand) -> str needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let command = remote_wp_script(s, "push", cmd.args, cmd.mode == "extensions")
+    remote_tool(s, "push", command, cmd.mode)?
+}
+
+priv fn detect_remote_wp(mut s: Session, side: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let command = wp_start(s, side)
+    command.push(r#" wp_ssh_wp --allow-root cli version >/dev/null; printf '\nwp-ssh-wp-cli-mode=%s\n' "$WP_SSH_WP_CLI_MODE""#)
+    let output = remote_tool(s, side, command, "filtered")?
+    for line in output.lines() {
+        if (try trim_space(line).strip_prefix("wp-ssh-wp-cli-mode=")) is .Ok(mode) {
+            if mode is "wp" | "phar" | "php" { s.modes.insert(side.clone(), mode.clone()) }
+        }
+    }
+}

@@ -1,0 +1,129 @@
+namespace bridge
+
+priv fn sync_info(s: Session, push: bool) -> FileInfo
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let path = local_root(s)
+    if push {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+            std.sys.IoError { kind, .. } => fail local_io("stat", path, kind)
+        }
+        let remote = quoted_remote_dir(remote_path(s.cfg, "push"))
+        let _ = remote_tool(s, "push", "mkdir -p $remote", "show")?
+        return push_sync_info(s.cfg, placeholders_exist(path))
+    }
+    if s.t.clone && s.t.clean { let _ = clean_destination(path)? }
+    sync_make_dir(path)?
+    if s.t.clone || value(s.cfg, "clone_images") == "true" || value(s.cfg, "skip_placeholders") == "true" {
+        remove_placeholders(std.path.join(path, MEDIA_UPLOADS))?
+    }
+    FileInfo { excludes: pull_sync_rules(s)?, protect: [], placeholders: false }
+}
+
+priv struct SyncRoutes { transport: str, address: str, remote: str, local: str }
+
+priv fn sync_rsync_args(plan: FilePlan, list: str, route: SyncRoutes) -> Vec<str> {
+    let args: Vec<str> = ["rsync"]
+    if list.is_empty() {
+        for arg in plan.args { args.push(arg.clone()) }
+    } else {
+        args.push("-az")
+        args.push("--safe-links")
+        args.push("--from0")
+        args.push("--files-from=$list")
+    }
+    args.push("-e")
+    args.push(route.transport.clone())
+    let path = "${route.address}:${route.remote}/"
+    if plan.push {
+        args.push("${route.local}/")
+        args.push(path)
+    } else {
+        args.push(path)
+        args.push("${route.local}/")
+    }
+    args
+}
+
+priv fn sync_transfer(s: Session, plan: FilePlan, list: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let local = local_root(s)
+    let side = if plan.push { "push" } else { "pull" }
+    let remote = remote_path(s.cfg, side)
+    if !s.scp {
+        let args = sync_rsync_args(plan, list, SyncRoutes {
+            transport: ssh_command(s, side), address: configured_address(s.cfg, side), remote, local,
+        })
+        let mode = if plan.push { "show" } else { "vanished" }
+        let _ = run_tool(s.t.runtime.root, args, mode, "rsync")?
+        return
+    }
+    let dir = quoted_remote_dir(remote)
+    if !plan.push {
+        return tar_from(s, "${std.text.join(plan.args, " ")} -C $dir .", local)?
+    }
+    let args = plan.args.clone()
+    if !list.is_empty() {
+        args = ["-czf", "-", "-C", local, "--null", "-T", list.clone()]
+    } else {
+        args.push("-C")
+        args.push(local)
+        args.push(".")
+    }
+    tar_to(s, args, "tar -xzf - -C $dir")?
+}
+
+// The second pass is an explicit allowlist. It must never inherit --delete,
+// or missing originals would be removed from the live uploads directory.
+priv fn sync_uploads(s: Session, plan: FilePlan)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let files = real_uploads(local_root(s))?
+    if files.is_empty() { return }
+    let dir = download_dir(s)
+    sync_make_dir(dir)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("uploads.list")
+    let list = std.path.join(dir, "uploads-$pid-$nonce.list")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(list), .CreateNew, 384) catch {
+        std.sys.IoError { kind, .. } => fail local_io("open", list, kind)
+    }
+    defer { let _ = try std.sys.Fs.remove(list) }
+    let contents = std.text.join(files, "\u{0}")
+    contents.push("\u{0}")
+    std.sys.Fs.write_all(fd, contents) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail local_io("write", list, kind)
+        }
+    }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, .. } => fail local_io("close", list, kind)
+    }
+    sync_transfer(s, plan, list) catch {
+        HostError { message } => {
+            ui("error", "Syncing uploads without placeholder images failed: $message")
+            fail HostError { message }
+        }
+    }
+    ui("success", "Uploads synced without placeholder images")
+}
+
+priv fn sync_step(mut s: Session, key: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    if key == "clean" { return clean_target(s)? }
+    if key == "file-info" {
+        s.output = std.json.encode(sync_info(s, data == "push")?)
+        return
+    }
+    let plan = std.json.decode<FilePlan>(data) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid file transfer parameters" }
+    }
+    if key != "sync-files" || plan.args.is_empty() { fail HostError { message: "invalid file transfer parameters" } }
+    let title = if plan.push { "Syncing WordPress files to push target" } else { "Syncing WordPress files from pull source" }
+    sync_transfer(s, plan, "") catch {
+        HostError { message } => {
+            ui("error", "$title failed: $message")
+            fail HostError { message }
+        }
+    }
+    ui("success", if plan.push { "Push target files synced" } else { "WordPress files synced" })
+    if plan.push && plan.uploads { sync_uploads(s, plan)? }
+}

@@ -1,0 +1,94 @@
+namespace bridge
+
+priv fn planned_checks(args: Vec<str>, cfg: Config, operation: str, mode: str) -> Preflight fails { CliError } {
+    let c = parse(args, "bridge")?
+    let t = transfer(c, Runtime { root: "/project", mode: mode.clone() }, "/project")
+    preflight_plan(t, cfg, operation, preflight_sides(cfg, operation))
+}
+
+test "pull checks remote database compatibility even when import is skipped" {
+    let plan = planned_checks(["pull", "--skip-import"], default_config(), "pull", "wp-env")?
+    assert plan.local == ["ssh", "wp-env", "writable"]
+    assert !plan.local_cli
+    assert !plan.check_push
+    let remote = plan.remotes[0]
+    assert remote.side == "pull"
+    assert remote.probes == ["wp-cli", "mariadb", "php"]
+    assert remote.command.contains("is not readable")
+    assert !remote.command.contains("remote WordPress path is not writable")
+    assert remote.command.contains("remote temporary directory is not writable")
+    assert !remote.command.contains(r#"mkdir -p "$WP_SSH_REMOTE_PATH""#)
+}
+
+test "files-only push may create a path and skips the database guard" {
+    let plan = planned_checks(["push", "--skip-db"], default_config(), "push", "standalone")?
+    assert plan.local == ["ssh", "readable"]
+    assert !plan.local_cli
+    assert !plan.check_push
+    let remote = plan.remotes[0]
+    assert remote.probes.is_empty()
+    assert remote.command.contains(r#"mkdir -p "$WP_SSH_REMOTE_PATH""#)
+    assert remote.command.contains("remote WordPress path is not writable")
+    assert !remote.command.contains("is not readable")
+    assert !remote.command.contains("remote temporary directory")
+}
+
+test "database transfer guards also apply to provider callbacks" {
+    let commands: Vec<Vec<str>> = [["push"], ["provider", "db-push"]]
+    for args in commands {
+        let plan = planned_checks(args, default_config(), "push", "ddev")?
+        assert plan.local_cli
+        assert plan.check_push
+        let remote = plan.remotes[0]
+        assert remote.probes == ["wp-cli", "mariadb"]
+        assert remote.command.contains("is not readable")
+        assert !remote.command.contains(r#"mkdir -p "$WP_SSH_REMOTE_PATH""#)
+        if args.len() == 2 { assert plan.local == ["ssh", "ddev"] }
+    }
+    let files = planned_checks(["provider", "files-pull"], default_config(), "pull", "ddev")?
+    assert files.local == ["ssh", "ddev", "writable"]
+    assert files.remotes[0].probes.is_empty()
+    assert !files.local_cli
+}
+
+test "clone and skip flags preserve pull checks without probing an empty plan" {
+    let cfg = default_config()
+    let plan = planned_checks(["clone", "--skip-files"], cfg, "pull", "standalone")?
+    assert plan.local == ["ssh"]
+    assert plan.local_cli
+    assert plan.remotes[0].probes == ["wp-cli", "mariadb", "php"]
+    let empty = planned_checks(["clone", "--skip-files", "--skip-db"], cfg, "pull", "standalone")?
+    assert empty.remotes.is_empty()
+    assert empty.local.is_empty()
+    assert !empty.local_cli
+}
+
+test "provider auth validates partial endpoints and checks both without writes to the site" {
+    let cfg = default_config()
+    assert preflight_sides(cfg, "auth") == ["pull"]
+    cfg.values.insert("push_port", "22")
+    assert preflight_sides(cfg, "auth") == ["push"]
+    assert (try validate_target(cfg, "push", true)).is_err()
+    cfg.values.insert("pull_remote_path", "/src")
+    let plan = planned_checks(["provider", "auth"], cfg, "auth", "ddev")?
+    assert plan.local == ["ssh", "ddev"]
+    assert plan.local_cli
+    assert !plan.check_push
+    assert plan.remotes.len() == 2
+    assert plan.remotes[0].side == "pull"
+    assert plan.remotes[1].side == "push"
+    for remote in plan.remotes {
+        assert remote.command.contains("is not readable")
+        assert remote.command.contains("remote temporary directory")
+        assert !remote.command.contains("remote WordPress path is not writable")
+        assert remote.probes == ["wp-cli"]
+    }
+}
+
+test "preflight quotes shell data and preserves the filesystem root" {
+    let cfg = default_config()
+    cfg.values.insert("pull_remote_path", "/var/www/O'Neil///")
+    cfg.values.insert("pull_remote_tmp_dir", "/")
+    let probe = remote_check(cfg, "pull", false, false, true)
+    assert probe.command.starts_with(r#"set -eu; WP_SSH_REMOTE_PATH='/var/www/O'\''Neil'; WP_SSH_REMOTE_TMP='/';"#)
+}

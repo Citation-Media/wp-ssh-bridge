@@ -1,0 +1,107 @@
+namespace bridge
+
+// Only already transformed PHP goes to the filesystem. The source copy
+// may contain database credentials, tokens and signing keys.
+priv fn config_path() -> str needs { Platform } fails { HostError } {
+    std.path.join(property("wp-root")?, "wp-config.php")
+}
+
+priv fn optional_php(path: str) -> Option<str> needs { std.sys.Fs } fails { HostError } {
+    let source = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind: .IsDir, .. } => fail HostError { message: "read $path: is a directory" },
+        std.sys.IoError { kind, .. } => fail HostError { message: "open $path: ${std.text.ascii_lower_str(kind.message())}" },
+        std.Malformed { .. } => fail HostError { message: "invalid UTF-8 in $path" },
+    }
+    .Some(source)
+}
+
+priv struct ConfigStep { title: str, done: str }
+
+priv fn save_php(path: str, contents: str, action: ConfigStep)
+    needs { Platform, std.sys.Fs } fails { HostError } {
+    let title = action.title
+    write_project_file(path, contents) catch {
+        ConfigError { message } => {
+            send("error", "$title failed: $message")?
+            fail HostError { message }
+        }
+    }
+    send("success", action.done)?
+}
+
+priv fn source_php(raw: str) -> Option<str> fails { HostError } {
+    let marker = "wp-ssh-wp-config-file\n"
+    if (try raw.find(marker)) is .Ok(i) { return .Some(raw[i + marker.len()..raw.len()].clone()) }
+    if raw.contains("wp-ssh-wp-config-missing") { return .None }
+    fail HostError { message: "the pull source did not answer with wp-config.php" }
+}
+
+priv fn pull_php(cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    let title = "Reading and sanitizing the source wp-config.php"
+    let done = "Sanitized wp-config.php written"
+    let file = quoted_remote_dir("${remote_path(cfg, "pull")}/wp-config.php")
+    let cmd = "if [ -f $file ]; then printf '\\nwp-ssh-wp-config-file\\n'; cat $file; else printf '\\nwp-ssh-wp-config-missing\\n'; fi"
+    let source = try {
+        send("source-config", cmd)?
+        let raw = property("wp-output")?
+        step("forget-output")?
+        source_php(raw)?
+    } catch {
+        HostError { message } => {
+            send("error", "$title failed: $message")?
+            fail HostError { message }
+        }
+    }
+    let .Some(contents) = source else { return send("success", done)? }
+    save_php(config_path()?, sanitize_wp_config(contents), ConfigStep { title, done })?
+}
+
+priv fn sanitize_local() needs { Platform, std.sys.Fs } fails { HostError } {
+    let path = config_path()?
+    let .Some(contents) = optional_php(path)? else { return }
+    let updated = sanitize_wp_config(contents)
+    if updated != contents {
+        save_php(path, updated, ConfigStep { title: "Sanitizing local wp-config.php", done: "Local wp-config.php sanitized" })?
+    }
+}
+
+priv fn clone_config(cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    // validate_clone_db checks all four settings together.
+    if value(cfg, "clone_db_host").is_empty() { return }
+    let path = config_path()?
+    let .Some(contents) = optional_php(path)? else {
+        fail HostError { message: "wp-config.php not found at $path; clone needs a copied or existing target config" }
+    }
+    let updated = clone_wp_config(contents, cfg)?
+    if updated != contents {
+        save_php(path, updated, ConfigStep { title: "Writing clone database credentials", done: "Clone database credentials written" })?
+    }
+}
+
+priv fn url_constants(t: Transfer, cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    if t.runtime.mode == "wp-env" { return }
+    let path = config_path()?
+    let .Some(contents) = optional_php(path)? else { return }
+    let url = preferred_local_url(t, cfg)?
+    let updated = update_wp_urls(contents, t.runtime.mode == "ddev", url, replacement_host(url))
+    if updated != contents {
+        save_php(path, updated, ConfigStep { title: "Updating local WordPress URL constants", done: "Local WordPress URL constants updated" })?
+    }
+}
+
+priv fn clone_url_defines(_t: Transfer, _cfg: Config, pairs: Vec<DomainReplacement>)
+    needs { Platform, std.sys.Fs } fails { HostError } {
+    let path = config_path()?
+    let .Some(contents) = optional_php(path)? else { fail HostError { message: "open $path: no such file or directory" } }
+    let updated = rewrite_wp_urls(contents, pairs)
+    if updated != contents {
+        save_php(path, updated, ConfigStep { title: "Updating cloned WordPress URL constants", done: "Cloned WordPress URL constants updated" })?
+    }
+}
+
+test "absence, a login banner and a failed source config probe have distinct effects" {
+    assert source_php("banner\nwp-ssh-wp-config-file\n<?php\n")? == .Some("<?php\n")
+    assert source_php("wp-ssh-wp-config-missing\n")?.is_none()
+    assert (try source_php("banner\n")).is_err()
+}

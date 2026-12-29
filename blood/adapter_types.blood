@@ -1,0 +1,81 @@
+namespace bridge
+
+// Column names, table names and meta keys are case-sensitive. Strategy
+// values are shared by project rules, built-in adapters and the row filter.
+pub struct RuleCondition {
+    pub column: str = ""
+    pub values: Vec<str> = []
+    pub columns: Map<str, str> = Map.new()
+}
+
+pub struct IdentityRule {
+    pub user_column: str = ""
+    pub email_column: str = ""
+    pub link_column: str = ""
+    pub link_map: str = ""
+    pub row_column: str = ""
+}
+
+pub struct CollectRule {
+    pub map_name: str = ""
+    pub id_column: str = ""
+    pub where: Option<RuleCondition> = .None
+    pub store_identity: bool = false
+}
+
+// These are closed sets. Projects choose column strategies and explicit
+// keys, but cannot supply arbitrary patterns.
+@derive(Copy, Eq)
+pub enum MetaPattern {
+    Akismet, Transient, SiteTransient, WooCart, WooSession, WooGateway,
+    CoarseLocation, MenuItem, Attribute, UserRoles,
+}
+
+@derive(Copy, Eq)
+pub enum SensitivePattern { None, Personal, Credential }
+
+pub struct MetaRule {
+    pub key_column: str = "meta_key"
+    pub value_column: str = "meta_value"
+    pub object_column: str = ""
+    pub keys: Map<str, str> = Map.new()
+    pub drop_keys: Vec<str> = []
+    pub drop_patterns: Vec<MetaPattern> = []
+    pub keep_patterns: Vec<MetaPattern> = []
+    pub protect_keys: Vec<str> = []
+    pub protect_patterns: Vec<MetaPattern> = []
+    pub phrase_keys: Vec<str> = []
+    pub sensitive_pattern: SensitivePattern = .None
+    pub sensitive_only_in_map: str = ""
+}
+
+pub struct TableRule {
+    pub name: str = ""
+    pub global: bool = false
+    pub drop: bool = false
+    pub register_users: bool = false
+    pub columns: Map<str, str> = Map.new()
+    pub conditions: Vec<RuleCondition> = []
+    pub identity: Option<IdentityRule> = .None
+    pub collect: Vec<CollectRule> = []
+    pub meta: Option<MetaRule> = .None
+    pub name_skip: Option<RuleCondition> = .None
+    pub phrases: Vec<str> = []
+}
+
+pub struct PseudonymizeSpec {
+    pub email_domain: str = "example.invalid"
+    pub keep_user_ids: Vec<u64> = []
+    pub tables: Map<str, TableRule> = Map.new()
+    pub protected: Map<str, Set<str>> = Map.new()
+    pub keep_text: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum MetaKeyClass { Plain, Drop, Sensitive, Strategy, Protected }
+
+pub struct MetaKeyVerdict {
+    pub kind: MetaKeyClass = .Plain
+    pub strategy: str = ""
+    pub phrase: bool = false
+}

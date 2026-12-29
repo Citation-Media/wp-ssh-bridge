@@ -1,0 +1,200 @@
+namespace bridge
+
+priv const DDEV_BOOTSTRAP: str = "// Include for DDEV-managed settings in wp-config-ddev.php.\n$$ddev_settings = __DIR__ . '/wp-config-ddev.php';\nif (is_readable($$ddev_settings) && !defined('DB_USER')) {\n    require_once($$ddev_settings);\n}\n\n"
+
+priv fn wp_bootstrap(s: str) -> str {
+    if s.contains("wp-config-ddev.php") { return s.clone() }
+    let i = php_skip(s, if s.starts_with("\u{feff}") { 3 } else { 0 })
+    let out = ""
+    if php_at(s, i, "<?php") {
+        let close = php_close_tag(s)
+        while i < close && !(s.byte(i) is '\r' | '\n') { i += 1 }
+        out.push(s[0..i])
+        if php_at(s, i, "\r\n") { out.push("\r") }
+        out.push("\n")
+    } else {
+        i = 0
+    }
+    out.push(DDEV_BOOTSTRAP)
+    while i < s.len() && s.byte(i) is '\n' | '\r' { i += 1 }
+    out.push(s[i..s.len()])
+    out
+}
+
+priv fn wp_insert(s: str, snippet: str) -> str {
+    if snippet.is_empty() { return s.clone() }
+    let close = php_close_tag(s)
+    let i: u64 = 0
+    while i < close {
+        let start = s.find_from("\n", i) ?? s.len()
+        if start >= close { break }
+        i = php_skip(s, start + 1)
+        if !php_at(s, i, "/* That") { continue }
+        for mark in ["'", "\\'", "’"] {
+            if php_at(s, i + 7, "${mark}s all, stop editing! Happy publishing. */") {
+                return "${s[0..start]}\n$snippet${s[start..s.len()]}"
+            }
+        }
+    }
+    let end = close
+    while end > 0 && s.byte(end-1) is '\r' | '\n' { end -= 1 }
+    "${s[0..end]}\n$snippet${s[close..s.len()]}"
+}
+
+priv fn wp_cookie(s: str, at: u64, end: u64) -> bool {
+    let i = php_skip(s, at)
+    for token in ["$$_SERVER", "["] {
+        if !php_at(s, i, token) { return false }
+        i = php_skip(s, i + token.len())
+    }
+    if !php_quote(php_byte(s, i)) || !php_at(s, i+1, "HTTP_HOST") || !php_quote(php_byte(s, i+10)) { return false }
+    i = php_skip(s, i + 11)
+    php_byte(s, i) == ']' && php_skip(s, i + 1) == end
+}
+
+priv struct WPSetting { name: str, expression: str }
+
+// Use the same token boundaries for both sanitization and clone edits.
+// Looking only for ");" would leave part of a quoted password in the file.
+priv fn wp_replace(s: str, name: str, replacement: str) -> (str, bool) {
+    let edits = PHPEdits {}
+    let prefix = name == "$$table_prefix"
+    let cookie = name == "COOKIE_DOMAIN"
+    let i: u64 = 0
+    while i < s.len() {
+        let line = i
+        let anchored = i == 0 || s.byte(i - 1) == '\n'
+        if anchored { i = php_indent(s, i) }
+        if i >= s.len() { break }
+        let (next, _) = php_token(s, i)
+        if next > i { i = next; continue }
+        if prefix && anchored && php_at(s, i, name) {
+            let eq = php_skip(s, i + name.len())
+            if php_byte(s, eq) == '=' {
+                let end = php_value_end(s, eq + 1, ';')
+                if end < s.len() {
+                    i = php_eol(s, end + 1)
+                    php_edit(mut edits, s, line, i, replacement)
+                    continue
+                }
+            }
+        } else if !prefix && (anchored || cookie) {
+            if php_header(s, i) is .Some(header) {
+                if header.kind is .Define && header.name == name {
+                    let (end, after) = php_statement_end(s, header)
+                    if after > end && (!cookie || wp_cookie(s, header.start, end)) {
+                        let start = if cookie { i } else { line }
+                        i = if cookie || name == "WP_ENVIRONMENT_TYPE" { after } else { php_eol(s, after) }
+                        php_edit(mut edits, s, start, i, replacement)
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    let changed = edits.last > 0
+    (php_finish(move edits, s), changed)
+}
+
+priv fn wp_settings(s: str, settings: Vec<WPSetting>) -> str {
+    let out = s.clone()
+    let missing = ""
+    for setting in settings {
+        let name = setting.name
+        let expression = setting.expression
+        let line = if expression.is_empty() { "" }
+            else if name == "$$table_prefix" { "$name = $expression;\n" }
+            else { "define('$name', $expression);\n" }
+        let (updated, found) = wp_replace(out, name, line)
+        out = updated
+        if !found { missing.push(line) }
+    }
+    wp_insert(out, missing)
+}
+
+pub fn sanitize_wp_config(contents: str) -> str {
+    let boot = wp_bootstrap(mask_wp_secrets(contents))
+    let (cookies, _) = wp_replace(boot, "COOKIE_DOMAIN", "define('COOKIE_DOMAIN', $$_SERVER['HTTP_HOST'] ?? '');")
+    let development = "define('WP_ENVIRONMENT_TYPE', 'development');"
+    let (out, found) = wp_replace(cookies, "WP_ENVIRONMENT_TYPE", development)
+    if found { out } else { wp_insert(out, "$development\n") }
+}
+
+pub fn replace_wp_prefix(contents: str, prefix: str) -> (str, bool) {
+    wp_replace(contents, "$$table_prefix", "$$table_prefix = ${php_literal(prefix)};\n")
+}
+
+pub fn clone_wp_config(contents: str, cfg: Config) -> str fails { HostError } {
+    let start = php_skip(contents, if contents.starts_with("\u{feff}") { 3 } else { 0 })
+    if !php_at(contents, start, "<?php") || (start + 5 < contents.len() && !(contents.byte(start + 5) is ' ' | '\t' | '\r' | '\n')) {
+        fail HostError { message: "wp-config.php must start with a PHP opening tag to write clone credentials" }
+    }
+    let close = php_close_tag(contents)
+    let settings: Vec<WPSetting> = []
+    for key in ["name", "user", "password", "host"] {
+        let name = "DB_${std.text.ascii_upper_str(key)}"
+        settings.push(WPSetting { name, expression: php_literal(value(cfg, "clone_db_$key")) })
+    }
+    let prefix = value(cfg, "clone_db_prefix")
+    if !prefix.is_empty() {
+        settings.push(WPSetting { name: "$$table_prefix", expression: php_literal(prefix) })
+    }
+    let updated = wp_settings(contents[0..close].clone(), settings)
+    updated.push(contents[close..contents.len()])
+    updated
+}
+
+pub fn update_wp_urls(contents: str, ddev: bool, local_url: str, local_host: str) -> str {
+    let host = if local_host.is_empty() { "localhost" } else { local_host.clone() }
+    let url = php_literal(if local_url.is_empty() { "https://$host" } else { local_url })
+    let home = if ddev { "" } else { url.clone() }
+    let domain = if ddev {
+        "parse_url(getenv('DDEV_PRIMARY_URL_WITHOUT_PORT') ?: getenv('DDEV_PRIMARY_URL') ?: $url, PHP_URL_HOST)"
+    } else { php_literal(host) }
+    wp_settings(contents, [
+        WPSetting { name: "WP_HOME", expression: home.clone() },
+        WPSetting { name: "WP_SITEURL", expression: home },
+        WPSetting { name: "DOMAIN_CURRENT_SITE", expression: domain },
+    ])
+}
+
+// The caller supplies the same ordered mappings used for the database.
+// Advance over the source exactly once so a target containing the source
+// host is never matched again.
+pub fn rewrite_wp_urls(contents: str, pairs: Vec<DomainReplacement>) -> str {
+    let edits = PHPEdits {}
+    let i: u64 = 0
+    while i < contents.len() {
+        let (next, _) = php_token(contents, i)
+        if next > i { i = next; continue }
+        if i == 0 || contents.byte(i-1) == '\n' {
+            let first = php_indent(contents, i)
+            if first == contents.len() { break }
+            if php_header(contents, first) is .Some(header) {
+                if header.kind is .Define && (header.name is "WP_HOME" | "WP_SITEURL" | "DOMAIN_CURRENT_SITE") {
+                    let (end, after) = php_statement_end(contents, header)
+                    if after > end {
+                        i = header.start
+                        while i < end {
+                            let old = i
+                            for pair in pairs {
+                                if pair.old.is_empty() || pair.old.len() > end - i { continue }
+                                if php_at(contents, i, pair.old) {
+                                    i += pair.old.len()
+                                    php_edit(mut edits, contents, old, i, pair.new)
+                                    break
+                                }
+                            }
+                            if old == i { i += 1 }
+                        }
+                        i = after
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    php_finish(move edits, contents)
+}

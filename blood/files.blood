@@ -1,0 +1,81 @@
+namespace bridge
+
+@derive(std.Json)
+priv struct FileInfo {
+    excludes: Vec<str>
+    protect: Vec<str>
+    placeholders: bool
+}
+
+@derive(std.Json)
+priv struct FilePlan {
+    push: bool
+    uploads: bool
+    args: Vec<str>
+}
+
+priv fn file_plan(info: FileInfo, push: bool, tar: bool, clone: bool, clean: bool) -> FilePlan {
+    let args: Vec<str> = []
+    let uploads = push && info.placeholders
+    if tar {
+        if !push { args.push("tar") }
+        args.push("-czf")
+        args.push("-")
+        if uploads { args.push("--exclude=./wp-content/uploads") }
+        for item in info.excludes {
+            let rule = if item.ends_with("/") { item[0..item.len()-1].clone() } else { item.clone() }
+            // Pull uses a remote shell. Local tar receives a literal argv.
+            if push { args.push("--exclude=$rule") }
+            else { args.push("--exclude=${shell_word(rule)}") }
+        }
+        if !push { args.push("--exclude='*.log'") }
+    } else {
+        args.push("-az")
+        if push || !clone || clean { args.push("--delete") }
+        args.push("--safe-links")
+        if uploads { args.push("--exclude=/wp-content/uploads/") }
+        if !push { args.push("--filter=H *.log") }
+        for item in info.excludes { args.push("--exclude=$item") }
+        // Protect existing remote files a pull intentionally omitted. A
+        // directory needs a second rule for its contents when it exists here.
+        for rule in info.protect {
+            args.push("--filter=P $rule")
+            if rule.ends_with("/") { args.push("--filter=P ${rule}**") }
+        }
+    }
+    FilePlan { push, uploads, args }
+}
+
+priv fn sync_files(t: Transfer, cfg: Config, push: bool) needs { Platform } fails { HostError } {
+    let tar = property("transport")? == "scp"
+    if !push && t.clone && t.clean && tar { step("clean")? }
+    send("file-info", if push { "push" } else { "pull" })?
+    let raw = property("file-info")?
+    let info = std.json.decode<FileInfo>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid file transfer metadata" }
+    }
+    if tar {
+        if push { send("warning", "scp/tar transport: stale remote files not removed (no --delete equivalent)")? }
+        else if !t.clean { send("warning", "scp/tar transport: stale local files not removed (no --delete equivalent)")? }
+    } else if push && info.placeholders && value(cfg, "clone_images") == "true" {
+        send("warning", "Placeholders stand in for images this copy does not have, so nothing is deleted from the target's uploads. Pull with --clone-images first to mirror them.")?
+    }
+    let plan = file_plan(info, push, tar, t.clone, t.clean)
+    send("sync-files", std.json.encode(plan))?
+}
+
+test "file pushes protect absent uploads and nested contents while sending real files separately" {
+    let info = FileInfo { excludes: [".maintenance"], protect: ["*.sql", "wp-content/uploads/"], placeholders: true }
+    let plan = file_plan(info, true, false, false, false)
+    assert plan.uploads
+    assert std.text.join(plan.args, " ") == "-az --delete --safe-links --exclude=/wp-content/uploads/ --exclude=.maintenance --filter=P *.sql --filter=P wp-content/uploads/ --filter=P wp-content/uploads/**"
+}
+
+test "clones only mirror with clean-target and remote tar quotes exclusion patterns" {
+    let info = FileInfo { excludes: ["*.sql", "dir with spaces/"], protect: [], placeholders: false }
+    let clone = file_plan(info, false, false, true, false)
+    assert clone.args[1] == "--safe-links"
+    assert file_plan(info, false, false, true, true).args[1] == "--delete"
+    let tar = file_plan(info, false, true, false, false)
+    assert std.text.join(tar.args, " ") == "tar -czf - --exclude='*.sql' --exclude='dir with spaces' --exclude='*.log'"
+}

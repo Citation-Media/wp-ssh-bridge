@@ -1,0 +1,104 @@
+namespace bridge
+
+// The only dynamic shell words here are quoted paths, validated programs and table rules.
+
+priv fn wp_function() -> str {
+    r#"wp_ssh_wp() { if [ "$WP_SSH_WP_CLI_MODE" = 'wp' ]; then wp "$@"; elif [ "$WP_SSH_WP_CLI_MODE" = 'phar' ]; then "$WP_SSH_WP_CLI_PHAR" "$@"; else php "$WP_SSH_WP_CLI_PHAR" "$@"; fi; };"#
+}
+
+priv fn wp_probe(phar: str) -> str {
+    let cmd = ""
+    cmd.push(r#"WP_SSH_WP_CLI_PHAR="#)
+    cmd.push(phar)
+    cmd.push(r#"; WP_SSH_WP_CLI_MODE=''; wp_ssh_download_wp_cli() { mkdir -p "$(dirname "$WP_SSH_WP_CLI_PHAR")"; printf 'WP-CLI not found or unusable; downloading wp-cli.phar to %s\n' "$WP_SSH_WP_CLI_PHAR"; if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$WP_SSH_WP_CLI_PHAR" 'https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar'; elif command -v wget >/dev/null 2>&1; then wget -q -O "$WP_SSH_WP_CLI_PHAR" 'https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar'; else echo 'Fatal: WP-CLI is missing and neither curl nor wget is available to download wp-cli.phar.' >&2; return 1; fi; chmod 755 "$WP_SSH_WP_CLI_PHAR"; }; wp_ssh_try_wp_cli_phar() { [ -s "$WP_SSH_WP_CLI_PHAR" ] || return 1; if "$WP_SSH_WP_CLI_PHAR" --allow-root cli version >/dev/null 2>&1; then WP_SSH_WP_CLI_MODE='phar'; return 0; fi; if command -v php >/dev/null 2>&1 && php "$WP_SSH_WP_CLI_PHAR" --allow-root cli version >/dev/null 2>&1; then WP_SSH_WP_CLI_MODE='php'; return 0; fi; return 1; }; if command -v wp >/dev/null 2>&1 && wp --allow-root cli version >/dev/null 2>&1; then WP_SSH_WP_CLI_MODE='wp'; elif ! wp_ssh_try_wp_cli_phar; then rm -f "$WP_SSH_WP_CLI_PHAR"; wp_ssh_download_wp_cli; if ! wp_ssh_try_wp_cli_phar; then echo 'Fatal: WP-CLI is missing and the downloaded wp-cli.phar cannot be executed on this server.' >&2; exit 1; fi; fi; "#)
+    cmd
+}
+
+priv fn php_runtime_script() -> str {
+    r#" if [ "$WP_SSH_WP_CLI_MODE" = 'wp' ]; then WP_SSH_WP_CLI_ENTRY=$(command -v wp); else WP_SSH_WP_CLI_ENTRY=$WP_SSH_WP_CLI_PHAR; fi; printf 'php_path=%s\nwp_cli_entry=%s\nwp_cli_first_line=%s\n' "$(command -v php 2>/dev/null || true)" "$WP_SSH_WP_CLI_ENTRY" "$(head -n 1 "$WP_SSH_WP_CLI_ENTRY" 2>/dev/null || true)"; if WP_SSH_WP_CLI_INFO=$(wp_ssh_wp --allow-root cli info --format=json 2>/dev/null); then printf '%s\n' "$WP_SSH_WP_CLI_INFO"; else printf 'wp_cli_info_status=%s\n' "$?"; fi"#
+}
+
+priv fn maria_check() -> str {
+    r#"set -eu; if command -v mysql >/dev/null 2>&1 && mysql --version 2>/dev/null | grep -qi 'MariaDB' && { ! command -v mariadb >/dev/null 2>&1 || { ! command -v mariadb-dump >/dev/null 2>&1 && command -v mysqldump >/dev/null 2>&1; }; }; then printf 'required\n'; fi"#
+}
+
+priv fn compat_setup(path: str) -> str {
+    let cmd = ""
+    cmd.push(r#"WP_SSH_MARIADB_COMPAT_DIR="#)
+    cmd.push(path)
+    cmd.push(r#"; WP_SSH_MARIADB_COMPAT_CREATED=0; mkdir -m 700 "$WP_SSH_MARIADB_COMPAT_DIR"; WP_SSH_MARIADB_COMPAT_CREATED=1; if ! command -v mariadb >/dev/null 2>&1; then ln -sf "$(command -v mysql)" "$WP_SSH_MARIADB_COMPAT_DIR/mariadb"; fi; if ! command -v mariadb-dump >/dev/null 2>&1 && command -v mysqldump >/dev/null 2>&1; then ln -sf "$(command -v mysqldump)" "$WP_SSH_MARIADB_COMPAT_DIR/mariadb-dump"; fi; PATH="$WP_SSH_MARIADB_COMPAT_DIR:$PATH"; export PATH;"#)
+    cmd
+}
+
+priv fn compat_cleanup(path: str, db: str, dump: str) -> str {
+    let cmd = ""
+    cmd.push(r#"if [ "${WP_SSH_MARIADB_COMPAT_CREATED:-0}" = 1 ]; then rm -f "#)
+    cmd.push(db)
+    cmd.push(r#" "#)
+    cmd.push(dump)
+    cmd.push(r#" || true; rmdir "#)
+    cmd.push(path)
+    cmd.push(r#" 2>/dev/null || true; fi"#)
+    cmd
+}
+
+priv fn remote_divi(path: str) -> str {
+    let cmd = ""
+    cmd.push(r#"set -eu; dir="#)
+    cmd.push(path)
+    cmd.push(r#"; if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -n "$(ls -A "$dir")" ]; then find "$dir" -mindepth 1 -delete; echo cleared; fi"#)
+    cmd
+}
+
+// Keep SHOW FULL TABLES as the authority for base tables. For a filtered
+// pull, ask for the people columns in the same WP-CLI process. Older
+// clients may reject multiple statements or run only the first one.
+priv fn select_tables(program: str, filtered: bool) -> str {
+    let cmd = ""
+    cmd.push(r#"wp_ssh_prefix=$({ wp_ssh_wp --allow-root --skip-plugins --skip-themes config get table_prefix 2>/dev/null || true; } | tail -n 1); case "$wp_ssh_prefix" in ''|*[!A-Za-z0-9_]*) wp_ssh_prefix='';; esac; printf 'wp-ssh-table-prefix=%s\n' "$wp_ssh_prefix"; wp_ssh_tables=''; if [ -n "$wp_ssh_prefix" ]; then "#)
+    let show = "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'"
+    let query = "$program --allow-root --skip-plugins --skip-themes db query"
+    let flags = "--skip-column-names 2>/dev/null"
+    if filtered {
+        let people = "SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() GROUP BY TABLE_NAME HAVING SUM(LOWER(COLUMN_NAME) REGEXP '(first|last|full|display|customer|contact|client|member|sender|recipient|author|given|family)_?name') > 0 OR SUM(LOWER(COLUMN_NAME) IN ('vorname', 'nachname', 'surname', 'forename')) > 0 OR (SUM(LOWER(COLUMN_NAME) = 'name') > 0 AND SUM(LOWER(COLUMN_NAME) LIKE '%mail%') > 0)"
+        let tagged = people.replace("SELECT TABLE_NAME", "SELECT TABLE_NAME, 'wpsb-person'")
+        cmd.push("if wp_ssh_inventory=$$($query \"$show; $tagged; SELECT 'wpsb-end'\" $flags) && ")
+        cmd.push(r#"printf '%s\n' "$wp_ssh_inventory" | awk -F '\t' '$2 == "BASE TABLE" { base = 1 } END { exit !(base && $0 == "wpsb-end") }'; then wp_ssh_people=$(printf '%s\n' "$wp_ssh_inventory" | awk -F '\t' '$2 == "wpsb-person" { printf "%s ", $1 }'); wp_ssh_base=$(printf '%s\n' "$wp_ssh_inventory" | awk -F '\t' '$2 == "BASE TABLE"'); else "#)
+        cmd.push("wp_ssh_base=$$($query \"$show\" $flags || true); wp_ssh_people=$$({ $query \"$people\" $flags || true; } | tr '\\n' ' '); fi; ")
+        cmd.push(r#"wp_ssh_tables=$(printf '%s\n' "$wp_ssh_base" | "#)
+    } else {
+        cmd.push("wp_ssh_tables=$$({ $query \"$show\" $flags || true; } | ")
+    }
+    cmd.push(r#"awk -F '\t' -v p="$wp_ssh_prefix" '{ t = $1; if (t == "") next; n[++c] = t; s[tolower(t)] = 1 } END { lp = tolower(p); for (i = 1; i <= c; i++) { l = tolower(n[i]); if (length(l) > 7 && substr(l, length(l) - 6) == "options") { st = substr(l, 1, length(l) - 7); if (st != lp && index(st, lp) == 1 && ((st "users") in s)) o[st] = 1 } } sep = ""; for (i = 1; i <= c; i++) { l = tolower(n[i]); if (index(l, lp) != 1) continue; skip = 0; for (x in o) if (index(l, x) == 1) skip = 1; if (!skip) { printf "%s%s", sep, n[i]; sep = "," } } }'); fi;"#)
+    cmd
+}
+
+priv fn export_tables(program: str, file: str) -> str {
+    let cmd = ""
+    cmd.push(r#" if [ -n "$wp_ssh_tables" ]; then "#)
+    cmd.push(program)
+    cmd.push(r#" --allow-root db export "#)
+    cmd.push(file)
+    cmd.push(r#" --tables="$wp_ssh_tables"; else "#)
+    cmd.push(program)
+    cmd.push(r#" --allow-root db export "#)
+    cmd.push(file)
+    cmd.push(r#"; fi;"#)
+    cmd
+}
+
+priv fn stream_tables(program: str, order: str, skip: str) -> str {
+    let cmd = ""
+    cmd.push(r#" if [ -z "$wp_ssh_prefix" ] || [ -z "$wp_ssh_tables" ]; then echo 'Fatal: cannot pseudonymize the export: the table prefix or table list of the pull source could not be read.' >&2; exit 1; fi; wp_ssh_rows=$(printf '%s\n' "$wp_ssh_tables" | tr ',' '\n' | awk -v p="$wp_ssh_prefix" -v d="#)
+    cmd.push(skip)
+    cmd.push(r#" -v r="#)
+    cmd.push(order)
+    cmd.push(r#" -v a="$wp_ssh_people" 'BEGIN { n = split(r, rank, " "); m = split(d, skip, " "); k = split(a, list, " "); for (i = 1; i <= k; i++) people[list[i]] = 1 } NF { for (i = 1; i <= m; i++) if ($0 ~ ("^" p "([0-9]+_)?" skip[i] "$")) next; place = n + 1; for (i = 1; i <= n; i++) { if (rank[i] == "@people") { if ($0 in people) { place = i; break } } else if ($0 ~ ("^" p "([0-9]+_)?" rank[i] "$")) { place = i; break } } if (!(place in out)) out[place] = $0; else if ($0 == p rank[place]) out[place] = $0 "," out[place]; else out[place] = out[place] "," $0 } END { sep = ""; for (i = 1; i <= n + 1; i++) if (i in out) { printf "%s%s", sep, out[i]; sep = "," } }'); wp_ssh_structure=$(printf '%s\n' "$wp_ssh_tables" | tr ',' '\n' | awk -v p="$wp_ssh_prefix" -v d="#)
+    cmd.push(skip)
+    cmd.push(r#" 'BEGIN { m = split(d, skip, " ") } NF { for (i = 1; i <= m; i++) if ($0 ~ ("^" p "([0-9]+_)?" skip[i] "$")) { printf "%s%s", sep, $0; sep = ","; next } }'); if [ -n "$wp_ssh_structure" ]; then wp_ssh_dumps=2; else wp_ssh_dumps=1; fi; renice -n 10 $$ >/dev/null 2>&1 || true; printf 'wp-ssh-dump-stream dumps=%s\n' "$wp_ssh_dumps"; { wp_ssh_export_status=0; "#)
+    cmd.push(program)
+    cmd.push(r#" --allow-root db export - --tables="$wp_ssh_rows" || wp_ssh_export_status=$?; if [ "$wp_ssh_export_status" = 0 ] && [ -n "$wp_ssh_structure" ]; then "#)
+    cmd.push(program)
+    cmd.push(r#" --allow-root db export - --no-data --tables="$wp_ssh_structure" || wp_ssh_export_status=$?; fi; printf '\nwp-ssh-export-status=%s\n' "$wp_ssh_export_status" >&2; } | gzip -1;"#)
+    cmd
+}

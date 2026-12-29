@@ -1,0 +1,218 @@
+namespace bridge
+
+@derive(Copy, Eq)
+priv enum SqlKind { String, Date, Number, Other }
+
+priv struct SqlColumn {
+    name: str
+    kind: SqlKind = .String
+    max_length: u64 = 0
+    binary: bool = false
+    unique: bool = false
+    protected: bool = false
+}
+
+// A cell borrows the complete SQL token. Only hex and escaped strings
+// require decoding. Rules see the original value even after a rewrite.
+pub struct SqlCell {
+    raw: [u8]
+    quoted: bool = false
+    escaped: bool = false
+    hex: bool = false
+    null: bool = false
+    rewritten: bool = false
+    content: u64 = 0
+    max_length: u64 = 0
+    decoded: Vec<u8> = []
+    literal: Vec<u8> = []
+    repeat_emails: u64 = 0
+    repeat_other: u64 = 0
+}
+
+pub fn SqlCell.value(c: SqlCell) -> [u8] {
+    if c.null { return c.raw[0..0] }
+    if c.hex || c.escaped { return c.decoded.view_of() }
+    if c.quoted { return c.raw[c.content..c.raw.len() - 1] }
+    c.raw
+}
+
+@inline
+pub fn SqlCell.is_empty(c: SqlCell) -> bool {
+    c.null || (c.quoted && c.content + 1 == c.raw.len())
+}
+
+// Match UTF-8 rune counting on invalid input too: a malformed byte has
+// width one, so truncation always makes progress on a binary value.
+priv fn sql_length(value: [u8], limit: u64) -> u64 {
+    if limit == 0 || value.len() <= limit { return value.len() }
+    let i: u64 = 0
+    for _ in 0..limit {
+        if i == value.len() { break }
+        if value[i] < 128 {
+            i += 1
+        } else {
+            let width = try {
+                std.bytes.decode_utf8_at(value, i)?.len
+            } catch { std.Malformed { .. } => 1 }
+            i += width
+        }
+    }
+    i
+}
+
+// A generated token or address can usually be copied as one span.
+// Fall back to the full quoting rules for control bytes and quotes.
+@inline
+priv fn sql_simple_block(value: [u8], offset: u64) -> bool {
+    let v = std.simd.u8x16.load_slice(value, offset)
+    std.simd.boolx16.bitmask((v < 32) | (v == 39) | (v == 34) | (v == 92)) == 0
+}
+
+priv fn sql_simple(value: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 16 < value.len() {
+        if !sql_simple_block(value, i) { return false }
+        i += 16
+    }
+    sql_simple_block(value, value.len() - 16)
+}
+
+// Short replacements usually fit a reused per-column buffer. Escape in
+// one pass with at most two output bytes per input byte.
+priv fn sql_quote_short(value: [u8], mut dst: [u8]) -> u64 {
+    dst[0] = '\''
+    let j: u64 = 1
+    let i: u64 = 0
+    while i < value.len() {
+        // The caller reserves twice the input size plus both quotes.
+        // Overwrite the speculative tail starting at the first escape.
+        if value.len() - i >= 16 {
+            let v = std.simd.u8x16.load_slice(value, i)
+            let mask = std.simd.boolx16.bitmask((v < 32) | (v == 39) | (v == 34) | (v == 92))
+            std.simd.u8x16.store_slice(v, mut dst, j)
+            if mask == 0 { i += 16; j += 16; continue }
+            let n = mask.to_u64().trailing_zeros()
+            i += n
+            j += n
+        }
+        let b = value[i]
+        i += 1
+        let escape = sql_escape(b)
+        if escape == 0 { dst[j] = b }
+        else {
+            dst[j] = '\\'
+            j += 1
+            dst[j] = escape
+        }
+        j += 1
+    }
+    dst[j] = '\''
+    j + 1
+}
+
+pub fn SqlCell.set(mut c: SqlCell, value: [u8]) {
+    let n = sql_length(value, c.max_length)
+    c.literal.clear()
+    if c.hex && n > 0 {
+        c.literal.reserve_u8(2 * n + 2)
+        c.literal.push_str("0x")
+        let digits = "0123456789abcdef"
+        for i in 0..n {
+            c.literal.push(digits.byte((value[i] >> 4).to_u64()))
+            c.literal.push(digits.byte((value[i] & 15).to_u64()))
+        }
+    } else {
+        let prefix: u64 = if c.quoted { c.content - 1 } else { 0 }
+        // Keep capacity from earlier rows. Only the replacement needs
+        // escaping, not the original character-set prefix.
+        c.literal.reserve_u8(n + prefix + 8)
+        for j in 0..prefix {
+            let b = c.raw[j]
+            c.literal.push(b)
+        }
+        if n >= 16 && n <= 4096 && sql_simple(value[0..n]) {
+            c.literal.push(39)
+            c.literal.push_bytes(value[0..n])
+            c.literal.push(39)
+            c.rewritten = true
+            return
+        }
+        if n <= 4096 {
+            let cap = prefix + n * 2 + 2
+            c.literal.resize_u8(cap, 0)
+            let size = sql_quote_short(value[0..n], mut c.literal.items.slice_mut(prefix, cap))
+            c.literal.truncate(prefix + size)
+            c.rewritten = true
+            return
+        }
+        c.literal.push('\'')
+        let start: u64 = 0
+        for i in 0..n {
+            let escape = sql_escape(value[i])
+            if escape != 0 {
+                c.literal.push_bytes(value[start..i])
+                c.literal.push('\\')
+                c.literal.push(escape)
+                start = i + 1
+            }
+        }
+        c.literal.push_bytes(value[start..n])
+        c.literal.push('\'')
+    }
+    c.rewritten = true
+}
+
+pub fn SqlCell.set_zero(mut c: SqlCell) {
+    c.literal.clear()
+    c.literal.push('0')
+    c.rewritten = true
+}
+
+priv fn sql_cell(raw: [u8], tag: u64, limit: u64) -> SqlCell fails { HostError } {
+    let c = SqlCell { raw, max_length: limit }
+    sql_reset_cell(mut c, raw, tag, limit)?
+    c
+}
+
+priv fn sql_reset_cell(mut c: SqlCell, raw: [u8], tag: u64, limit: u64) fails { HostError } {
+    // Cells live for one INSERT and borrow its bytes. Reuse an independent
+    // scan only on a byte-for-byte match in the same column.
+    if c.repeat_emails != 0 || c.repeat_other != 0 {
+        if std.slice.eq(c.raw, raw) { return }
+        c.repeat_emails = 0
+        c.repeat_other = 0
+    }
+    c.raw = raw
+    c.max_length = limit
+    c.content = 0
+    c.rewritten = false
+    c.literal.clear()
+    c.quoted = false
+    c.escaped = false
+    c.hex = false
+    c.null = false
+    if tag == NULL_VALUE {
+        c.null = true
+    } else if tag == HEX_VALUE {
+        c.hex = true
+        c.content = 2
+        let pairs = (raw.len() - 2) / 2
+        c.decoded.clear()
+        c.decoded.reserve_u8(pairs)
+        for k in 0..pairs {
+            let j = 2 + k * 2
+            c.decoded.push((scan_hex(raw[j]) * 16 + scan_hex(raw[j + 1])).to_u8())
+        }
+    } else if tag == QUOTED || tag == ESCAPED {
+        c.quoted = true
+        c.content = if raw.len() > 0 && raw[0] == '\'' { 1 } else { std.bytes.find_byte(raw, 0, raw.len(), '\'') + 1 }
+        if c.content >= raw.len() { fail HostError { message: "an INSERT statement ends inside a string" } }
+        if tag == ESCAPED {
+            c.escaped = true
+            let bytes = raw[c.content..raw.len() - 1]
+            c.decoded.resize_u8(bytes.len(), 0)
+            let used = decode_sql(bytes, mut c.decoded.view_of_mut())
+            c.decoded.truncate(used)
+        }
+    }
+}

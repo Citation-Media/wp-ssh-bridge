@@ -1,0 +1,78 @@
+namespace bridge
+
+priv struct HostError { message: str = "" }
+
+priv fn property(key: str) -> str needs { Platform } fails { HostError } {
+    Platform.text(key)?
+}
+
+priv fn send(key: str, data: str) needs { Platform } fails { HostError } {
+    Platform.step(key, data)?
+}
+
+priv fn step(key: str) needs { Platform } fails { HostError } {
+    send(key, "")?
+}
+
+priv fn quoted(s: str) -> str { quote_yaml(s) }
+
+priv fn run(args: Vec<str>) needs { NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError, CliError, ConfigError, std.sys.IoError } {
+    let (cmd, _) = command_name(args)?
+    if cmd == "help" {
+        std.sys.Stdio.write_out(help())?
+        return
+    }
+    let binary = if cmd is "init" | "pull" | "push" | "clone" | "provider install" | "domains add" {
+        std.sys.Process.self_path() ?? ""
+    } else { "" }
+    let c = parse(args, binary)?
+    match c.command {
+        "version" => {
+            let v = if enabled(c, "short") { build_version() } else { build_details() }
+            std.sys.Stdio.write_out("$v\n")?
+        }
+        "provider generate" => std.sys.Stdio.write_out(generate(c)?)?
+        _ => project(c)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { NativeIO, std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let args: Vec<str> = []
+            for raw in move std.os.args_bytes() {
+                let arg = raw.to_str() catch {
+                    std.Malformed { .. } => fail CliError { message: "arguments must be valid UTF-8" }
+                }
+                args.push(arg)
+            }
+            run(args)?
+            0
+        } catch {
+            CliError { message, usage } => {
+                if usage { std.sys.Stdio.eprintln(message) }
+                else { std.sys.Stdio.eprintln("Error: ${diagnostic(message)}") }
+                1
+            }
+            ConfigError { message } => {
+                std.sys.Stdio.eprintln("Error: ${diagnostic(message)}")
+                1
+            }
+            HostError { message } => {
+                if !message.is_empty() { std.sys.Stdio.eprintln("Error: ${diagnostic(message)}") }
+                1
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Error: unable to write output")
+                1
+            }
+        }
+    }
+}
+
+test "push aliases and clone guards" {
+    let c = parse(["push", "-y", "--yes=false", "-y", "--host=site"], "bridge")?
+    assert enabled(c, "yes")
+    assert flag(c, "host") == "site"
+    assert (try parse(["clone", "--skip-pseudonymize"], "bridge")).is_err()
+}

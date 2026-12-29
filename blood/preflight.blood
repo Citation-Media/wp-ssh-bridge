@@ -1,0 +1,114 @@
+namespace bridge
+
+// Keep all checks for one login together so the host can reuse the same
+// authenticated SSH session and cache capabilities for the transfer.
+@derive(std.Json)
+priv struct RemoteCheck {
+    side: str
+    command: str
+    probes: Vec<str>
+}
+
+priv struct Preflight {
+    local: Vec<str> = []
+    remotes: Vec<RemoteCheck> = []
+    local_cli: bool = false
+    check_push: bool = false
+}
+
+priv fn preflight_sides(cfg: Config, operation: str) -> Vec<str> {
+    if operation != "auth" { return [operation.clone()] }
+    let sides: Vec<str> = []
+    for side in ["pull", "push"] {
+        // A partial endpoint must fail validation. A default tmp dir alone
+        // does not configure an endpoint.
+        for key in ["destination", "user", "host", "port", "remote_path"] {
+            if !value(cfg, "${side}_$key").is_empty() {
+                sides.push(side.clone())
+                break
+            }
+        }
+    }
+    // With no endpoints, report the usual missing pull credentials.
+    if sides.is_empty() { sides.push("pull") }
+    sides
+}
+
+priv fn quoted_remote_dir(raw: str) -> str {
+    let path = trim_space(raw)
+    let n = path.len()
+    while n > 1 && path.byte(n - 1) == '/' { n -= 1 }
+    let escaped = path[0..n].clone().replace("'", "'\\''")
+    "'$escaped'"
+}
+
+priv fn remote_check(cfg: Config, side: str, auth: bool, database: bool, files: bool) -> RemoteCheck {
+    let writable = side == "push" && files && !auth
+    let readable = side == "pull" || database || auth
+    let path = quoted_remote_dir(value(cfg, "${side}_remote_path"))
+    let dir = value(cfg, "${side}_remote_tmp_dir")
+    let tmp = quoted_remote_dir(if dir.is_empty() { "/tmp" } else { dir })
+    let cmd = "set -eu; WP_SSH_REMOTE_PATH=$path; WP_SSH_REMOTE_TMP=$tmp;"
+    // A database push needs an existing install. Only a files-only push
+    // can create the target before the first transfer.
+    if writable && !database {
+        cmd.push(r#" mkdir -p "$WP_SSH_REMOTE_PATH";"#)
+    }
+    cmd.push(r#" if [ ! -d "$WP_SSH_REMOTE_PATH" ]; then echo "Fatal: remote WordPress path does not exist: $WP_SSH_REMOTE_PATH" >&2; exit 1; fi;"#)
+    if readable {
+        cmd.push(r#" if [ ! -r "$WP_SSH_REMOTE_PATH" ] || [ ! -x "$WP_SSH_REMOTE_PATH" ]; then echo "Fatal: remote WordPress path is not readable: $WP_SSH_REMOTE_PATH" >&2; exit 1; fi;"#)
+    }
+    if writable {
+        cmd.push(r#" if [ ! -w "$WP_SSH_REMOTE_PATH" ]; then echo "Fatal: remote WordPress path is not writable: $WP_SSH_REMOTE_PATH" >&2; exit 1; fi;"#)
+    }
+    let probes: Vec<str> = []
+    if database || auth {
+        cmd.push(r#" mkdir -p "$WP_SSH_REMOTE_TMP"; if [ ! -w "$WP_SSH_REMOTE_TMP" ]; then echo "Fatal: remote temporary directory is not writable: $WP_SSH_REMOTE_TMP" >&2; exit 1; fi;"#)
+        probes.push("wp-cli")
+        if !auth {
+            probes.push("mariadb")
+            if side == "pull" { probes.push("php") }
+        }
+    }
+    RemoteCheck { side: side.clone(), command: cmd, probes }
+}
+
+priv fn preflight_plan(t: Transfer, cfg: Config, operation: str, sides: Vec<str>) -> Preflight {
+    let auth = operation == "auth"
+    if !auth && !t.database && !t.files { return Preflight {} }
+    let plan = Preflight {
+        local: ["ssh"],
+        local_cli: auth || (t.database && (operation == "push" || t.importing)),
+        check_push: operation == "push" && t.database,
+    }
+    if t.runtime.mode != "standalone" { plan.local.push(t.runtime.mode.clone()) }
+    if t.files && !auth {
+        plan.local.push(if operation == "push" { "readable" } else { "writable" })
+    }
+    for side in sides {
+        plan.remotes.push(remote_check(cfg, side, auth, t.database, t.files))
+    }
+    plan
+}
+
+priv fn preflight(t: Transfer, cfg: Config, operation: str)
+    needs { Platform } fails { HostError, ConfigError } {
+    let sides = preflight_sides(cfg, operation)
+    // Provider callbacks bypass the interactive project preparation. Validate
+    // both endpoints before even the first SSH connection can be opened.
+    for side in sides {
+        if side == "pull" {
+            validate_reset(cfg)?
+            if value(cfg, "skip_pseudonymize") != "true" { validate_privacy(cfg)? }
+        }
+        validate_target(cfg, side, true)?
+    }
+    let plan = preflight_plan(t, cfg, operation, sides)
+    if plan.local.is_empty() { return }
+    send("check-local", std.json.encode(plan.local))?
+    for remote in plan.remotes {
+        send("check-remote", std.json.encode(remote))?
+    }
+    if plan.local_cli { step("check-wp-cli")? }
+    if plan.check_push { check_push(cfg)? }
+}

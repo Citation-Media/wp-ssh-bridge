@@ -1,0 +1,58 @@
+namespace bridge
+
+test "URL bases preserve ports but never include user info or paths" {
+    let source = site_url("HTTPS://name@store.test:00443/path?x=%bad#ok")
+    assert source.base == "https://store.test:00443"
+    assert source.host == "store.test"
+    assert !source.root
+    assert site_url("https://store.test/?query").root
+    assert site_url("https://store.test#fragment").root
+    assert !site_url("https://store.test/blog/").root
+    assert site_url("http://[::1]:8000/").host == "::1"
+    assert site_url("http://[::1]:8000/").base == "http://[::1]:8000"
+    assert site_url("https://b%C3%BCcher.example").base == "https://bücher.example"
+}
+
+test "malformed URLs cannot select network domains" {
+    for s in ["https://[::1]:bad/x", "https://[::1]suffix/", "https://[invalid]",
+        "https://foo|bar.test", "https://site\\host", "http://site/x%zz",
+        "https://site%2etest", "https://invalid:port/", "http://user name@host"] {
+        let parsed = site_url(s)
+        assert parsed.base.is_empty()
+        assert parsed.host.is_empty()
+    }
+    assert site_url("https://site%25.test").host.is_empty()
+    assert site_url("site.test:123").host == "site.test"
+    assert site_url("/custom/path").host.is_empty()
+}
+
+test "a configured URL expands to serialized-safe variants in longest-first order" {
+    let pairs: Vec<DomainReplacement> = []
+    configured_pairs(mut pairs, site_url("https://old.test/wp"), site_url("new.test"))
+    let ordered = ordered_pairs(pairs)
+    assert ordered.len() == 4
+    assert ordered[0].old == "https://old.test/wp" && ordered[0].new == "new.test"
+    assert ordered[1].old == "https://old.test" && ordered[1].new == "https://new.test"
+    assert ordered[2].old == "http://old.test" && ordered[2].new == "http://new.test"
+    assert ordered[3].old == "old.test" && ordered[3].new == "new.test"
+}
+
+priv layer URLRecorder: WordPress needs { std.sys.Stdio } {
+    fn run(cmd: WPCommand) -> str {
+        std.sys.Stdio.eprintln("${cmd.side} ${cmd.mode} ${std.text.join(cmd.args, " ")}")
+        ""
+    }
+    fn clear_divi(_side: str) -> bool { false }
+    fn report(level: str, message: str) { std.sys.Stdio.eprintln("$level $message") }
+}
+
+test "dump leftovers use sorted table and column lists with a single success message" {
+    let edits = std.json.decode<DumpEdits>(r#"{"pairs":[{"old":"source","new":"target"}],"leftovers":{"wp_z":["slug"],"wp_a":["url","code"]}}"#)?
+    provide { std.sys.Stdio.Capture, URLRecorder } {
+        leftover_urls(edits)?
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.starts_with("local filtered search-replace source target wp_a --all-tables-with-prefix --include-columns=code,url --precise --no-report\n")
+        assert log.contains("wp_z --all-tables-with-prefix --include-columns=slug")
+        assert log.ends_with("success WordPress URLs in unique columns replaced\n")
+    }
+}

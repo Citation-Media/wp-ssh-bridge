@@ -1,0 +1,137 @@
+namespace bridge
+
+// Plugin cleanup can use an explicit subproject and a separate WordPress
+// path. Keep that override outside the rest of the session.
+priv fn plugin_path(s: Session) -> str needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let custom = s.t.wordpress.clone()
+    if custom.is_empty() {
+        custom = value(s.cfg, "local_wp_path")
+    } else if std.path.is_abs(custom) {
+        if relative_inside(s.t.root, custom) is .Some(rel) { custom = rel }
+    }
+    let path = local_path(s, s.t.root, custom)
+    if s.t.runtime.mode == "wp-env" && container_path(s, path).is_none() {
+        fail HostError { message: "local WordPress path $path is outside the wp-env tree at ${s.local.tree}; wp plugin commands would run against the wp-env install instead. Clear the WordPress root override, or pass --integration standalone to use a host WP-CLI" }
+    }
+    path
+}
+
+priv fn plugin_status_map(doc: std.json.Cursor) -> str fails { std.json.Bad } {
+    let list = doc
+    let statuses: Map<str, str> = Map.new()
+    loop {
+        let .Some(item) = list.next_elem()? else { break }
+        let name = item.str_or("name", "")?
+        let status = item.str_or("status", "")?
+        if !name.is_empty() { statuses.insert(name, status) }
+    }
+    std.json.encode(statuses)
+}
+
+// WP-CLI and PHP can emit warnings before a JSON payload, including
+// bracketed log labels. Accept the first complete JSON document.
+priv fn plugin_inventory(text: str) -> str fails { HostError } {
+    for i in 0..text.len() {
+        if !(text.byte(i) is '[' | '{') { continue }
+        let stream = std.json.Cursor.new(text[i..text.len()])
+        let .Some(doc) = stream.next_doc() catch { std.json.Bad { .. } => continue } else { continue }
+        return plugin_status_map(doc) catch { std.json.Bad { .. } => fail HostError { message: "invalid plugin inventory" } }
+    }
+    fail HostError { message: "WP-CLI output did not contain JSON" }
+}
+
+priv fn plugin_call(s: Session, args: Vec<str>, mode: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let cmd = WPCommand { side: "local", mode: mode.clone(), args: args.clone() }
+    wp_at(s, s.t.root, s.local.plugin_path, cmd)?
+}
+
+priv fn list_local_plugins(s: Session) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    if !marker(std.path.join(s.local.plugin_path, "wp-config.php")) { return "{}" }
+    let args: Vec<str> = ["plugin", "list", "--format=json", "--fields=name,status"]
+    // A freshly imported database can have stale update transients.
+    // Cleanup needs only local activation state. Older WP-CLI versions
+    // reject the flag, in which case retain the original inventory call.
+    if s.dump.side == "pull" {
+        let local = args.clone()
+        local.push("--skip-update-check")
+        if (try plugin_call(s, local, "details")) is .Ok(output) {
+            if (try plugin_inventory(output)) is .Ok(inventory) { return inventory.clone() }
+        }
+    }
+    let text = plugin_call(s, args, "details") catch {
+        HostError { message } => fail HostError { message: "list local plugins with WP-CLI: $message" }
+    }
+    plugin_inventory(text)?
+}
+
+priv fn local_hooks(s: Session) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { HostError } {
+    if s.t.runtime.mode != "ddev" { return }
+    let path = std.path.join(local_root(s), "wp-config.php")
+    let .Some(contents) = optional_php(path)? else { return }
+    let updated = sanitize_wp_config(contents)
+    if updated == contents { return }
+    write_project_file(path, updated) catch {
+        ConfigError { message } => {
+            ui("error", "Sanitizing local wp-config.php failed: $message")
+            fail HostError { message }
+        }
+    }
+    ui("success", "Local wp-config.php sanitized")
+}
+
+// Only remove entries below Divi's managed cache. Never descend through
+// a link at wp-content or et-cache, or follow links found inside it.
+priv fn clear_local_divi(root: str) -> str needs { std.sys.Fs } fails { HostError } {
+    let path = root.clone()
+    for part in ["wp-content", "et-cache"] {
+        path = std.path.join(path, part)
+        let info = std.sys.Fs.lstat(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return "",
+            std.sys.IoError { kind, .. } => fail local_io("lstat", path, kind),
+        }
+        if info.kind != .Dir { return "" }
+    }
+    let entries = std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, .. } => fail local_io("open", path, kind)
+    }
+    for entry in entries {
+        let child = std.path.join(path, entry.name)
+        std.sys.Fs.remove_tree(child) catch {
+            std.sys.IoError { kind, .. } => fail local_io("remove", child, kind)
+        }
+    }
+    if entries.is_empty() { "" } else { "cleared" }
+}
+
+priv fn local_step(mut s: Session, key: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    match key {
+        "check-local" => {
+            let probes = std.json.decode<Vec<str>>(data) ?? []
+            if probes.is_empty() { fail HostError { message: "invalid local checks" } }
+            for probe in probes { local_check(s, probe)? }
+        },
+        "check-wp-cli" => local_check(s, "wp-cli")?,
+        "plugin-root" => s.local.plugin_path = plugin_path(s)?,
+        "list-plugins" => s.output = list_local_plugins(s)?,
+        "wp-plugins" => {
+            let args = std.json.decode<Vec<str>>(data) catch {
+                std.json.Bad { .. } => fail HostError { message: "invalid plugin arguments" }
+            }
+            let _ = plugin_call(s, args, "filtered")?
+        },
+        "hooks" => local_hooks(s)?,
+        "warn-mounts" => {
+            if s.t.files {
+                let mounts = local_mounts(s)
+                if !mounts.is_empty() {
+                    ui("warning", "wp-env mounts $mounts over wp-content; files pulled into those paths stay hidden from WordPress. Use --skip-files to sync only the database.")
+                }
+            }
+        },
+        "clear-divi" => s.output = clear_local_divi(local_root(s))?,
+        _ => fail HostError { message: "unknown local operation ${quoted(key)}" },
+    }
+}

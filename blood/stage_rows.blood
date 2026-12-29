@@ -1,0 +1,164 @@
+namespace bridge
+
+priv struct StageColumn {
+    name: str
+    text: bool = false
+    primary: bool = false
+    unique: bool = false
+    bytes: bool = false
+    limit: u64 = 0
+}
+
+priv struct StageDump {
+    prefix: str = ""
+    matcher: StageMatcher = StageMatcher {}
+    tables: Vec<str> = []
+    leftovers: Map<str, Vec<str>> = Map.new()
+    table: str = ""
+    definition: Vec<StageColumn> = []
+    columns: Vec<StageColumn> = []
+    routine: bool = false
+    inserting: bool = false
+    creating: bool = false
+    probe: bool = false
+    url: str = ""
+    done: bool = false
+}
+
+priv fn stage_column(mut columns: Vec<StageColumn>, line: [u8]) {
+    let start = sql_left(line)
+    if sql_column(line) is .Some(col) {
+        let i = std.bytes.find_byte(line, start + 1, line.len(), '`') + 1
+        while i < line.len() && line[i] == ' ' { i += 1 }
+        let end = i
+        while end < line.len() && scan_alnum(line[end]) { end += 1 }
+        let kind = std.text.ascii_lower_str(std.text.from_utf8_slice(line[i..end]) ?? "")
+        let bytes = kind.starts_with("text") || kind.starts_with("tinytext") ||
+            kind.starts_with("mediumtext") || kind.starts_with("longtext")
+        let text = bytes || kind.starts_with("varchar") || kind.starts_with("char") || kind.starts_with("json")
+        columns.push(StageColumn { name: col.name.clone(), limit: col.max_length, text, bytes })
+        return
+    }
+    let primary = scan_starts(line, start, b"PRIMARY KEY ")
+    if !primary && !scan_starts(line, start, b"UNIQUE KEY ") { return }
+    let at = std.bytes.find_byte(line, start, line.len(), '(')
+    while at < line.len() {
+        let .Some(name) = sql_list_name(line, mut at) else { break }
+        for i in 0..columns.len() {
+            if columns[i].name != name { continue }
+            if primary { columns[i].primary = true } else { columns[i].unique = true }
+        }
+    }
+}
+
+priv fn stage_columns(definition: Vec<StageColumn>, list: [u8]) -> Vec<StageColumn> {
+    if std.bytes.find_byte(list, 0, list.len(), '(') == list.len() { return definition.clone() }
+    let columns: Vec<StageColumn> = []
+    let at: u64 = 0
+    while at < list.len() {
+        let .Some(name) = sql_list_name(list, mut at) else { break }
+        let column = for known in definition {
+            if known.name == name { break known.clone() }
+        } else { StageColumn { name } }
+        columns.push(move column)
+    }
+    columns
+}
+
+priv fn stage_fits(col: StageColumn, data: [u8]) -> bool {
+    col.limit == 0 || data.len() <= col.limit || (!col.bytes && sql_length(data, col.limit) == data.len())
+}
+
+// Unlike ordinary text, a unique column may collide after replacement.
+// Leave it for WP-CLI to check one row at a time after the import.
+priv fn stage_leftover(mut d: StageDump, name: str) {
+    let cols = d.leftovers.remove(d.table) ?? []
+    if !cols.contains(name) { cols.push(name.clone()) }
+    d.leftovers.insert(d.table.clone(), move cols)
+}
+
+priv fn stage_probe_row(mut d: StageDump, cells: Vec<SqlCell>, name: u64, value: u64) {
+    if cells.len() != d.columns.len() || !cells[name].quoted || !cells[value].quoted { return }
+    let key = cells[name].raw
+    let field = key[cells[name].content..key.len() - 1]
+    let home = std.slice.eq(field, b"home")
+    if !home && !std.slice.eq(field, b"siteurl") { return }
+    let url = std.text.from_utf8_slice(cells[value].value()) ?? ""
+    if site_url(url).base.is_empty() { return }
+    d.url = move url
+    d.done = home
+}
+
+priv fn stage_edit_row(mut d: StageDump, mut cells: Vec<SqlCell>) -> bool fails { HostError } {
+    if cells.len() != d.columns.len() { fail HostError { message: "a row does not match the columns of its table" } }
+    let changed = false
+    for i in 0..cells.len() {
+        if !cells[i].quoted { continue }
+        let col = d.columns[i]
+        if !col.text || col.primary || std.text.eq_fold(col.name, "guid") { continue }
+        let raw = cells[i].raw
+        if !stage_match(d.matcher, raw[cells[i].content..raw.len()]) { continue }
+        let .Some(data) = stage_value(d.matcher, cells[i].value(), 0)? else { continue }
+        if std.slice.eq(data, cells[i].value()) { continue }
+        if col.unique {
+            stage_leftover(mut d, col.name.clone())
+            continue
+        }
+        if !stage_fits(col, data) { continue }
+        cells[i].set(data)
+        changed = true
+    }
+    changed
+}
+
+priv fn stage_nonspace(line: [u8], start: u64) -> bool {
+    for i in start..line.len() { if !(line[i] is ' ' | '\t' | '\r' | '\n' | 11 | 12) { return true } }
+    false
+}
+
+priv fn stage_rows(mut d: StageDump, line: [u8], start: u64, mut out: std.bytes.Bytes) fails { HostError } {
+    let name = d.columns.len()
+    let value = d.columns.len()
+    if d.probe {
+        if d.table != "${d.prefix}options" {
+            d.done = !d.url.is_empty()
+            return
+        }
+        if std.bytes.find(line, 0, line.len(), b"'home'") == line.len() &&
+            std.bytes.find(line, 0, line.len(), b"'siteurl'") == line.len() { return }
+        for i in 0..d.columns.len() {
+            if d.columns[i].name == "option_name" { name = i }
+            if d.columns[i].name == "option_value" { value = i }
+        }
+        if name == d.columns.len() || value == d.columns.len() {
+            fail HostError { message: "the options table has unknown columns" }
+        }
+    } else if !d.table.starts_with(d.prefix) || !stage_match(d.matcher, line) {
+        out.push_bytes(line)
+        return
+    }
+    let cells = Vec.with_capacity<SqlCell>(d.columns.len())
+    let position = start
+    let copied: u64 = 0
+    loop {
+        while position < line.len() && line[position] == ' ' { position += 1 }
+        if position == line.len() || line[position] != '(' {
+            fail HostError { message: "an INSERT statement has a malformed row" }
+        }
+        let row_start = position
+        position += 1
+        sql_read_row(line, mut position, [], mut cells)?
+        if d.probe {
+            stage_probe_row(mut d, cells, name, value)
+            if d.done { return }
+        } else if stage_edit_row(mut d, mut cells)? {
+            out.push_bytes(line[copied..row_start])
+            sql_write_row(cells, mut out)
+            copied = position
+        }
+        if position == line.len() || line[position] != ',' { break }
+        position += 1
+        if !stage_nonspace(line, position) { break }
+    }
+    if !d.probe { out.push_bytes(line[copied..line.len()]) }
+}

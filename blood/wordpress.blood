@@ -1,0 +1,186 @@
+namespace bridge
+
+@derive(Copy)
+priv enum WordPressSite { Local, Remote }
+
+priv fn WordPressSite.label(site: WordPressSite) -> str {
+    if site is .Local { "local" } else { "remote" }
+}
+
+priv fn WordPressSite.title(site: WordPressSite) -> str {
+    if site is .Local { "Local" } else { "Remote" }
+}
+
+@derive(std.Json)
+priv struct WPCommand {
+    side: str
+    mode: str
+    args: Vec<str>
+    title: str = ""
+    done: str = ""
+}
+
+priv service WordPress {
+    fn run(cmd: WPCommand) -> str fails { HostError }
+    fn clear_divi(side: str) -> bool fails { HostError }
+    fn report(level: str, message: str)
+}
+
+pub layer WordPress.Live(): WordPress needs { Platform } {
+    fn run(cmd: WPCommand) -> str fails { HostError } {
+        send("wordpress", std.json.encode(cmd))?
+        if cmd.mode is "output" | "extensions-output" { property("wp-output")? } else { "" }
+    }
+    fn clear_divi(side: str) -> bool fails { HostError } {
+        send("clear-divi", side)?
+        property("wp-output")? == "cleared"
+    }
+    fn report(level: str, message: str) {
+        Platform.step(level, message) catch { HostError { .. } => return }
+    }
+}
+
+priv fn enable_maintenance(site: WordPressSite, requested: bool, clean: bool) -> Option<WordPressSite>
+    needs { Platform } fails { HostError } {
+    provide { WordPress.Live() } { activate_maintenance(site, requested, clean)? }
+}
+
+priv fn disable_maintenance(active: Option<WordPressSite>) needs { Platform } {
+    provide { WordPress.Live() } { deactivate_maintenance(active) }
+}
+
+priv fn activate_maintenance(site: WordPressSite, requested: bool, clean: bool) -> Option<WordPressSite>
+    needs { WordPress } fails { HostError } {
+    if !requested { return .None }
+    if site is .Local && clean {
+        WordPress.report("info", "Skipping local maintenance mode: --clean-target replaces the target site")
+        return .None
+    }
+    let probe = WPCommand { side: site.label(), mode: "silent", args: ["core", "is-installed"] }
+    if (try WordPress.run(probe)).is_err() {
+        let where = if site is .Local { "in the local WordPress root" } else { "on the push target" }
+        WordPress.report("info", "Skipping ${site.label()} maintenance mode: no installed WordPress site $where yet")
+        return .None
+    }
+    let _ = WordPress.run(WPCommand {
+        side: site.label(), mode: "filtered", args: ["maintenance-mode", "activate"],
+        title: "Enabling ${site.label()} maintenance mode", done: "${site.title()} maintenance mode enabled",
+    })?
+    .Some(site)
+}
+
+// Only deactivate after a successful activation. A failed cleanup warns and
+// leaves the import or push error intact when a deferred call unwinds.
+priv fn deactivate_maintenance(active: Option<WordPressSite>) needs { WordPress } {
+    let .Some(site) = active else { return }
+    let cmd = WPCommand { side: site.label(), mode: "silent", args: ["maintenance-mode", "deactivate"] }
+    let _ = WordPress.run(cmd) catch {
+        HostError { message } => {
+            WordPress.report("warning", "Could not disable ${site.label()} maintenance mode: $message")
+            return
+        }
+    }
+    WordPress.report("success", "${site.title()} maintenance mode disabled")
+}
+
+priv fn wp_multisite(site: WordPressSite) -> bool needs { WordPress } {
+    let probe = WPCommand { side: site.label(), mode: "silent", args: ["core", "is-installed", "--network"] }
+    if (try WordPress.run(probe)).is_ok() { return true }
+    let read = WPCommand { side: site.label(), mode: "output", args: ["config", "get", "MULTISITE"] }
+    bool_text(WordPress.run(read) ?? "") == "true"
+}
+
+// WP-CLI queues nested commands until their parent is registered. Inspect
+// both collections after WordPress loads, including MU plugins and themes.
+// Only the fixed commands below ever execute, each in its own process.
+priv const BUILDER_PROBE: str = r#"if (!is_callable(['WP_CLI','get_deferred_additions'])) return;
+if (WP_CLI::get_config('skip-plugins') || WP_CLI::get_config('skip-themes')) return;
+$roots = [];
+foreach (WP_CLI::get_root_command()->get_subcommands() as $name => $command) {
+    $roots[] = $name;
+    if (is_callable([$command,'get_alias']) && $command->get_alias()) $roots[] = $command->get_alias();
+}
+foreach (array_keys(WP_CLI::get_deferred_additions()) as $path) $roots[] = preg_split('/\s+/', $path, 2)[0];
+// Some builders register only for their own argv. Keep probing them if
+// their plugin or theme loaded, even if eval saw no command registration.
+$loaded = implode("\n", get_included_files());
+foreach ([
+    'elementor'=>'elementor', 'bricks'=>'bricks', 'beaver'=>'bb-plugin|beaver-builder',
+    'breakdance'=>'breakdance', 'oxygen'=>'oxygen', 'spectra'=>'ultimate-addons-for-gutenberg|spectra',
+    'acss'=>'automaticcss|automatic-css|acss'
+] as $root => $paths) {
+    if (preg_match('~/(?:'.$paths.')(?:[-./])~i', $loaded)) $roots[] = $root;
+}
+echo "\nwpsb-builders=", json_encode(['network'=>is_multisite(), 'roots'=>$roots]), "\n";"#
+
+@derive(std.Json)
+priv struct BuilderInventory { network: bool, roots: Vec<str> }
+
+priv fn builder_inventory(raw: str) -> Option<BuilderInventory> {
+    let found: Option<BuilderInventory> = .None
+    for line in raw.lines() {
+        let .Ok(data) = try trim_space(line).strip_prefix("wpsb-builders=") else { continue }
+        if found.is_some() { return .None }
+        let info = std.json.decode<BuilderInventory>(data) catch { std.json.Bad { .. } => return .None }
+        if !info.roots.contains("eval") || !info.roots.contains("core") { return .None }
+        found = .Some(move info)
+    }
+    move found
+}
+
+priv fn local_builders() -> Option<BuilderInventory> needs { WordPress } {
+    let raw = WordPress.run(WPCommand {
+        side: "local", mode: "extensions-output", args: ["eval", BUILDER_PROBE]
+    }) ?? ""
+    builder_inventory(raw)
+}
+
+priv struct PageBuilder {
+    name: str
+    args: Vec<str>
+    network: bool = false
+}
+
+priv fn rebuild_caches(site: WordPressSite, cfg: Config) needs { Platform } {
+    provide { WordPress.Live() } { rebuild_css(site, cfg) }
+}
+
+// Only regenerate local CSS assets. Page cache purges can contact a live
+// CDN using credentials copied with the database.
+priv fn rebuild_css(site: WordPressSite, cfg: Config) needs { WordPress } {
+    if value(cfg, "skip_cache_rebuild") == "true" { return }
+    let inventory: Option<BuilderInventory> = if site is .Local { local_builders() } else { .None }
+    let multisite = if inventory is .Some(info) { info.network } else { wp_multisite(site) }
+    let builders = [
+        PageBuilder { name: "Elementor", args: ["elementor", "flush-css"], network: true },
+        PageBuilder { name: "Bricks", args: ["bricks", "regenerate_assets"] },
+        PageBuilder { name: "Beaver Builder", args: ["beaver", "clearcache"], network: true },
+        PageBuilder { name: "Breakdance", args: ["breakdance", "clear_cache"] },
+        PageBuilder { name: "Oxygen", args: ["oxygen", "clear_cache"] },
+        PageBuilder { name: "Spectra", args: ["spectra", "regenerate-css"] },
+        PageBuilder { name: "Automatic.css", args: ["acss", "css", "regenerate"] },
+    ]
+    for builder in move builders {
+        let args = move builder.args
+        if inventory is .Some(info) && !info.roots.contains(args[0]) { continue }
+        if multisite && builder.network { args.push("--network") }
+        let cmd = WPCommand { side: site.label(), mode: "extensions", args }
+        let _ = WordPress.run(cmd) catch {
+            HostError { message } => {
+                if !message.contains("is not a registered") {
+                    WordPress.report("warning", "Could not rebuild ${site.label()} ${builder.name} CSS: $message")
+                }
+                continue
+            }
+        }
+        WordPress.report("success", "${site.title()} ${builder.name} CSS rebuilt")
+    }
+    // Divi's PHP helper also purges third-party caches. Clear files directly.
+    let cleared = WordPress.clear_divi(site.label()) catch {
+        HostError { message } => {
+            WordPress.report("warning", "Could not clear ${site.label()} Divi CSS: $message")
+            return
+        }
+    }
+    if cleared { WordPress.report("success", "${site.title()} Divi CSS cleared, Divi rebuilds it on the next visit") }
+}

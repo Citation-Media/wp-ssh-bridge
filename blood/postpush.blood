@@ -1,0 +1,26 @@
+namespace bridge
+
+priv fn post_push(cfg: Config) needs { Platform } fails { HostError, ConfigError } {
+    if value(cfg, "skip_search_replace") == "true" { return }
+    validate_target(cfg, "push", true)?
+    provide { WordPress.Live() } {
+        let source = stored_site_url()?
+        if source.is_empty() { source = url_read("url-local")? }
+        let target = value(cfg, "push_url")
+        if target.is_empty() { target = url_read("url-cache")? }
+        let pairs = url_pairs(cfg.push, source, target, true)?
+        if pairs.is_empty() {
+            send("warning", "Skipping push URL replacement because no configured push replacement pairs exist and the local or push target URL could not be detected. Set push_url or WP_SSH_PUSH_URL.")?
+            return
+        }
+        step("push-connect") catch {
+            HostError { message } => fail HostError { message: "push target SSH connection failed: $message" }
+        }
+        let unique = ordered_pairs(pairs)
+        let network = !unique.is_empty() && wp_multisite(.Remote)
+        for pair in unique {
+            replace_urls(.Remote, pair, "")?
+            if network { update_network(.Remote, pair)? }
+        }
+    }
+}

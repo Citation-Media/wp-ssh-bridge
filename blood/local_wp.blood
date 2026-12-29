@@ -1,0 +1,130 @@
+namespace bridge
+
+priv const LOCAL_PHAR: str = "wp-ssh-bridge-wp-cli.phar"
+priv const LOCAL_PHAR_URL: str = "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
+
+priv fn wp_program(name: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    std.sys.which(name, .AllowScripts).is_some()
+}
+
+priv fn phar_argv(phar: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    if wp_program("php") { ["php", phar.clone()] } else { [phar.clone()] }
+}
+
+priv fn wp_env_argv(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = std.path.join(root, "node_modules/.bin/wp-env")
+    let argv: Vec<str> = if marker(path) { [path] }
+        else if wp_program("wp-env") { ["wp-env"] }
+        else { ["npx", "--yes", "@wordpress/env"] }
+    argv.push("run")
+    argv.push("cli")
+    argv.push("wp")
+    argv
+}
+
+priv fn local_wp_argv(s: Session, project: str, host: str, cmd: WPCommand) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let mode = s.t.runtime.mode
+    let path = host.clone()
+    let argv: Vec<str> = []
+    if mode == "ddev" {
+        path = container_under(project, host) ?? WP_CONTAINER
+        argv = ["ddev", "wp"]
+    } else if mode == "wp-env" {
+        let .Some(mapped) = container_under(s.local.tree, host) else {
+            fail HostError { message: "local WordPress path $host is outside the wp-env tree at ${s.local.tree}, so files and WP-CLI would target different installs; clear local_wp_path to use the wp-env root" }
+        }
+        path = mapped
+        argv = wp_env_argv(project)
+    } else {
+        let phar = std.path.join(project, ".wp-ssh/.downloads/$LOCAL_PHAR")
+        argv = if marker(phar) { phar_argv(phar) } else { ["wp"] }
+    }
+    argv.push("--path=$path")
+    argv.push("--allow-root")
+    if cmd.mode != "extensions" && cmd.mode != "extensions-output" {
+        argv.push("--skip-plugins")
+        argv.push("--skip-themes")
+    }
+    for arg in cmd.args { argv.push(arg.clone()) }
+    argv
+}
+
+priv fn wp_label(mode: str) -> str {
+    if mode is "wp-env" | "ddev" { mode.clone() } else { "wp" }
+}
+
+priv fn wp_at(s: Session, project: str, host: str, cmd: WPCommand) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let argv = local_wp_argv(s, project, host, cmd)?
+    run_tool(project, argv, cmd.mode, wp_label(s.t.runtime.mode))?
+}
+
+priv fn local_wp(s: Session, cmd: WPCommand) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    wp_at(s, s.t.runtime.root, local_root(s), cmd)?
+}
+
+priv fn check_wp_version(root: str, base: Vec<str>, mode: str, label: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let argv = base.clone()
+    argv.push("--allow-root")
+    argv.push("cli")
+    argv.push("version")
+    let _ = run_tool(root, argv, mode, label)?
+}
+
+priv fn local_io(op: str, path: str, kind: std.sys.IoKind) -> HostError {
+    HostError { message: "$op $path: ${std.text.ascii_lower_str(kind.message())}" }
+}
+
+// Download into a private sibling directory. A failed transfer must not
+// leave an executable at the managed path or overwrite a symlink target.
+priv fn download_wp_cli(root: str, parent: str, phar: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    ensure_project_dir(parent) catch { ConfigError { message } => fail HostError { message } }
+    let (pid, nonce) = std.sys.Fs.temp_seed(LOCAL_PHAR)
+    let tmp = std.path.join(parent, ".wp-cli-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(tmp, 448) catch {
+        std.sys.IoError { kind, .. } => fail local_io("mkdir", tmp, kind)
+    }
+    defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+    let file = std.path.join(tmp, LOCAL_PHAR)
+    let argv: Vec<str> = if wp_program("curl") {
+        ["curl", "-fsSL", "--max-time", "60", "-o", file.clone(), LOCAL_PHAR_URL]
+    } else if wp_program("wget") {
+        ["wget", "-q", "-T", "60", "-t", "1", "-O", file.clone(), LOCAL_PHAR_URL]
+    } else { fail HostError { message: "curl or wget is required" } }
+    let _ = run_tool(root, argv, "silent", "local")?
+    file_mode(file, 493)?
+    std.sys.Fs.rename(file, phar) catch {
+        std.sys.IoError { kind, .. } => fail local_io("rename", file, kind)
+    }
+}
+
+priv fn remove_invalid_phar(phar: str) needs { std.sys.Fs } fails { HostError } {
+    std.sys.Fs.remove(phar) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => fail local_io("remove", phar, kind),
+    }
+}
+
+priv fn ensure_local_cli(s: Session)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    let root = s.t.runtime.root
+    if s.t.runtime.mode == "ddev" { return check_wp_version(root, ["ddev", "wp"], "show", "ddev")? }
+    if s.t.runtime.mode == "wp-env" { return check_wp_version(root, wp_env_argv(root), "show", "wp-env")? }
+    let dir = download_dir(s)
+    let phar = std.path.join(dir, LOCAL_PHAR)
+    if marker(phar) {
+        if (try check_wp_version(root, phar_argv(phar), "silent", "wp")).is_ok() { return }
+        remove_invalid_phar(phar)?
+    }
+    if wp_program("wp") && (try check_wp_version(root, ["wp"], "silent", "wp")).is_ok() { return }
+    download_wp_cli(root, dir, phar) catch {
+        HostError { message } => fail HostError { message: "WP-CLI is missing and $LOCAL_PHAR_URL could not be downloaded: $message" }
+    }
+    check_wp_version(root, phar_argv(phar), "silent", "wp") catch {
+        HostError { message } => fail HostError { message: "downloaded $phar but it is not executable on this host: $message" }
+    }
+}

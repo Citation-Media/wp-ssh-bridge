@@ -1,0 +1,63 @@
+namespace bridge
+
+test "a push target alias clears the previous split fields" {
+    let cfg = parse_config("push_host: old\npush_user: old\npush_port: 1234\n", "project")?
+    let c = parse(["push", "--destination", "deploy@host:222", "--remote-path", "/wp///"], "bin")?
+    apply_flags(mut cfg, c)
+    assert configured_address(cfg, "push") == "deploy@host"
+    assert remote_path(cfg, "push") == "/wp"
+    assert value(cfg, "push_port") == ""
+}
+
+test "DDEV direct run displays the selected address, declining stops the operation" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("no\n")
+        let cfg = parse_config("push_destination: site:22\npush_remote_path: /wp/\n", "project")?
+        assert (try confirm_operation(cfg, "push")).is_err()
+        assert std.sys.Stdio.Capture.stdout_text()? == "Push target: site:/wp\nContinue [n]: "
+    }
+}
+
+test "a clone never persists the password or changes the real-data safeguards" {
+    let before = default_config()
+    let cfg = before.clone()
+    let c = parse(["clone", "--db-password", "fixture", "--db-prefix", "new_"], "bin")?
+    apply_flags(mut cfg, c)
+    assert value(cfg, "skip_pseudonymize") == "true"
+    let saved = prompted_config(cfg, before)
+    assert value(saved, "skip_pseudonymize") == ""
+    assert value(saved, "clone_db_password") == ""
+    assert value(saved, "clone_db_prefix") == "new_"
+}
+
+test "only explicit plugin removal accepts another WordPress root" {
+    let rt = Runtime { mode: "ddev", root: "/project", docroot: "public" }
+    for cmd in ["post-pull", "remove-blocked-plugins"] {
+        let c = parse(["provider", cmd.clone(), "other"], "bridge")?
+        let t = transfer(c, rt, rt.root)
+        assert t.wordpress == (if cmd == "post-pull" { "" } else { "other" })
+    }
+}
+
+test "init and domain edits preserve existing credentials while pulls use the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("WP_SSH_CLONE_DB_PASSWORD", "synthetic-override")
+        std.sys.Env.Test.set("WP_SSH_LOCAL_ADMIN", "developer:synthetic-override")
+        std.sys.Env.Test.set("WP_SSH_ALLOW_PSEUDONYMIZED_PUSH", "true")
+        std.sys.Env.Test.set("WP_SSH_SKIP_PSEUDONYMIZE", "true")
+        for cmd in ["init", "domains add", "pull"] {
+            let cfg = parse_config("local_admin: none\nclone_db_password: synthetic-file\n", "project")?
+            apply_project_env(mut cfg, cmd)
+            for key in ["skip_pseudonymize", "allow_pseudonymized_push"] {
+                assert (value(cfg, key) == "true") == (cmd == "pull")
+            }
+            if cmd == "pull" {
+                assert value(cfg, "clone_db_password") == "synthetic-override"
+                assert value(cfg, "local_admin") == "developer:synthetic-override"
+            } else {
+                assert value(cfg, "clone_db_password") == "synthetic-file"
+                assert value(cfg, "local_admin") == "none"
+            }
+        }
+    }
+}

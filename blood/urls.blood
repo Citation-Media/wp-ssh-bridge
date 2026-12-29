@@ -1,0 +1,152 @@
+namespace bridge
+
+// Keep the full replacement text, the scheme and authority (including port),
+// and the bare host separate. Network domain columns only accept the last.
+priv struct SiteURL {
+    value: str = ""
+    base: str = ""
+    host: str = ""
+    root: bool = false
+}
+
+priv fn url_alnum(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c is '-' | '.' | '_' | '~' | '!' | 36 | '&' | 39 | '(' | ')' | '*' | '+' | ',' | ';' | '=' | ':'
+}
+
+priv fn url_escapes(raw: str) -> bool {
+    let query = false
+    let fragment = false
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == '#' { fragment = true }
+        if !fragment {
+            if c < 32 || c == 127 { return false }
+            if c == '?' { query = true }
+            if query { continue }
+        }
+        if c == '%' && (i + 2 >= raw.len() || !std.text.is_ascii_hexdigit(raw.byte(i+1)) || !std.text.is_ascii_hexdigit(raw.byte(i+2))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn numeric_suffix(tail: str) -> bool {
+    if tail.is_empty() { return true }
+    if tail.byte(0) != ':' { return false }
+    for i in 1..tail.len() {
+        if !std.text.is_ascii_digit(tail.byte(i)) { return false }
+    }
+    true
+}
+
+// Unlike a socket address, a URL may carry a port outside the u16 range.
+// Preserve the spelling, including leading zeros and an empty trailing port.
+priv fn url_authority(raw: str) -> Option<(str, str)> {
+    if raw.is_empty() { return .None }
+    let bracket = raw.starts_with("[")
+    let at = raw.rfind(":") ?? raw.len()
+    if bracket {
+        let end = raw.rfind("]") ?? raw.len()
+        if end == raw.len() { return .None }
+        if !numeric_suffix(raw[end+1..raw.len()].clone()) { return .None }
+        let literal = raw[1..end].clone()
+        let zone = literal.find("%25") ?? literal.len()
+        if zone + 3 == literal.len() { return .None }
+        if (try std.sys.Ipv6Addr.parse(literal[0..zone].clone())).is_err() { return .None }
+        at = end + 1
+    } else {
+        if raw.contains("[") || !numeric_suffix(raw[at..raw.len()].clone()) { return .None }
+    }
+    let text = raw[0..at].clone()
+    let zone = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '%' {
+            if i + 2 >= text.len() { return .None }
+            let .Some(hi) = std.enc.hex_nibble(text.byte(i+1)) else { return .None }
+            let .Some(lo) = std.enc.hex_nibble(text.byte(i+2)) else { return .None }
+            let code = hi * 16 + lo
+            if code == '%' {
+                if bracket { zone = true }
+            } else if zone {
+                if code != ' ' && !url_alnum(code) { return .None }
+            } else if code < 128 { return .None }
+        } else if c < 128 && !url_alnum(c) && !(c is '[' | ']' | '<' | '>' | '"') {
+            return .None
+        }
+    }
+    if text.contains("%") {
+        let decoded = ""
+        std.enc.push_percent_decode(mut decoded, text) catch { std.Malformed { .. } => return .None }
+        text = decoded
+    }
+    let host = if bracket { text[1..text.len()-1].clone() } else { text.clone() }
+    text.push(raw[at..raw.len()])
+    .Some((text, host))
+}
+
+priv fn site_url(raw: str) -> SiteURL {
+    let result = SiteURL { value: raw.clone() }
+    let marker = raw.find("://") ?? raw.len()
+    if marker == raw.len() {
+        let name = trim_space(raw)
+        if !name.contains("/") && !name.contains(" ") && !name.contains("\t") && !has_line_break(name) {
+            result.host = name[0..(name.find(":") ?? name.len())].clone()
+        }
+        return result
+    }
+    if marker == 0 || !std.text.is_ascii_alpha(raw.byte(0)) || !url_escapes(raw) { return result }
+    for i in 1..marker {
+        let c = raw.byte(i)
+        if !std.text.is_ascii_alnum(c) && !(c is '+' | '-' | '.') { return result }
+    }
+    let scheme = std.text.ascii_lower_str(raw[0..marker].clone())
+    let start = marker + 3
+    let end = start
+    while end < raw.len() && !(raw.byte(end) is '/' | '?' | '#') { end += 1 }
+    let authority = raw[start..end].clone()
+    let at = authority.rfind("@") ?? authority.len()
+    if at != authority.len() {
+        for i in 0..at {
+            let c = authority.byte(i)
+            if !url_alnum(c) && !(c is '@' | '%') { return result }
+        }
+        authority = authority[at+1..authority.len()].clone()
+    }
+    let .Some((base, host)) = url_authority(authority) else { return result }
+    result.base = "$scheme://$base"
+    result.root = end == raw.len() || raw.byte(end) != '/' || end + 1 == raw.len() || (raw.byte(end+1) is '?' | '#')
+    // A replacement domain comes from the normalized base. A decoded
+    // percent sign may make that base invalid on the second parse.
+    if base.contains("%") {
+        if url_authority(base) is .Some((_, normalized)) { result.host = normalized }
+    } else { result.host = host }
+    result
+}
+
+priv fn url_read(step_name: str) -> str needs { Platform } fails { HostError } {
+    step(step_name)?
+    property("wp-output")?
+}
+
+priv fn trim_site_url(raw: str) -> str {
+    let url = trim_space(raw)
+    let n = url.len()
+    while n > 1 && url.byte(n-1) == '/' { n -= 1 }
+    url[0..n].clone()
+}
+
+// URL constants may fall back to an explicit mapping. Database replacement
+// must use the runtime URL itself, even when that URL is missing.
+priv fn preferred_local_url(_t: Transfer, cfg: Config) -> str needs { Platform } fails { HostError } {
+    let local = value(cfg, "local_url")
+    if !local.is_empty() { return trim_site_url(local) }
+    for pair in cfg.pull {
+        if !site_url(pair.new).base.is_empty() { return trim_site_url(pair.new) }
+    }
+    for pair in cfg.push {
+        if !site_url(pair.old).base.is_empty() { return trim_site_url(pair.old) }
+    }
+    url_read("url-local")?
+}

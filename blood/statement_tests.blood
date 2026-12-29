@@ -1,0 +1,216 @@
+namespace bridge
+
+test "cells preserve SQL notation and character lengths" {
+    let s: [u8] = "_binary'hello\\nworld'"
+    let cells: Vec<SqlCell> = []
+    cells.push(sql_cell(s, ESCAPED, 2)?)
+    assert std.slice.eq(cells[0].value(), b"hello\nworld")
+    cells[0].set("ü'x")
+    assert std.slice.eq(cells[0].literal.view_of(), std.bytes.of_str("_binary'ü\\''"))
+    assert std.slice.eq(cells[0].value(), b"hello\nworld")
+    let hex = sql_cell("0X00ff", HEX_VALUE, 0)?
+    assert hex.value()[1] == 255
+    hex.set("A")
+    assert std.slice.eq(hex.literal.view_of(), b"0x41")
+    let nil = sql_cell("NULL", NULL_VALUE, 0)?
+    assert nil.is_empty()
+    nil.set_zero()
+    assert std.slice.eq(nil.literal.view_of(), b"0")
+}
+
+test "schema, unique keys and reordered column lists" {
+    assert sql_create_table("CREATE TABLE IF NOT EXISTS `wp_users` (") == "wp_users"
+    let cols: Vec<SqlColumn> = []
+    sql_track_column("  `ID` bigint unsigned NOT NULL,", mut cols)
+    sql_track_column("  `data` VARBINARY(22) DEFAULT NULL,", mut cols)
+    sql_track_column("  `created` timestamp,", mut cols)
+    sql_track_column("  `body` mediumtext,", mut cols)
+    sql_track_column("  UNIQUE KEY `uk` (`data`,`created`)", mut cols)
+    assert cols.len() == 4 && cols[0].kind == .Number
+    assert cols[1].binary && cols[1].max_length == 22 && cols[1].unique
+    assert cols[2].kind == .Date && cols[2].unique
+    assert cols[3].max_length == 16777215
+    let list = sql_columns("INSERT INTO `wp_users` (`created`,`ID`,`other`)", cols)
+    assert list.len() == 3 && list[0].kind == .Date && list[1].kind == .Number
+    assert list[2].kind == .String
+}
+
+priv fn statement_test_state() -> FilterState {
+    FilterState {
+        prefix: "wp_"
+        spec: PseudonymizeSpec {}
+        ids: identities_with_key("example.invalid", [], "test key")
+        names: Names { seed: std.crypto.SipKey.from_bytes([0u8; 16]) }
+    }
+}
+
+test "stream chunks may split identifiers, literals, escapes and CRLF" {
+    provide { std.tasks.PoolTasks } {
+        let sql: [u8] = "notice\nCREATE TABLE `wp_users` (\n  `ID` bigint\n);\nINSERT INTO `wp_users` VALUES (1);\r\nCREATE TABLE `wp_c` (\n  `v` text\n);\nINSERT INTO `wp_c` VALUES\n('ok'),\r\n('anna@real.test'),\n('a''b\\n');\n-- Dump completed\nignored"
+        for width in [1u64, 7u64, 256u64] {
+            let r = StatementReader {prefix: "wp_"}
+            let f = statement_test_state()
+            defer f.ids.wipe()
+            let dst = std.bytes.Bytes.new()
+            let start: u64 = 0
+            while start < sql.len() {
+                let end = if start + width < sql.len() { start + width } else { sql.len() }
+                r.feed(mut f, sql[start..end], mut dst)?
+                start = end
+            }
+            r.finish(mut f, mut dst)?
+            let out = std.text.from_utf8_slice(dst.view_of())?
+            assert out.starts_with("CREATE TABLE `wp_users`")
+            assert out.contains("VALUES ('ok'),('guest-")
+            assert !out.contains("real.test")
+            assert out.ends_with("@example.invalid'),('a''b\\n');\n-- Dump completed\n")
+            assert f.report.get("wp_c")?.rows == 3
+            assert f.report.get("wp_c")?.emails == 1
+        }
+    }
+}
+
+test "malformed statements cannot append partial rows or expose values in errors" {
+    provide { std.tasks.PoolTasks } {
+        let header = "CREATE TABLE `wp_users` (\n  `body` text\n);\n"
+        for bad in ["REPLACE INTO `wp_users` VALUES ('private');\n", "INSERT INTO `wp_users` VALUES ('private')", "INSERT INTO `wp_users` VALUES ('private@real.test'),('missing);\n"] {
+            let r = StatementReader {prefix: "wp_"}
+            let f = statement_test_state()
+            defer f.ids.wipe()
+            let dst = std.bytes.Bytes.new()
+            r.feed(mut f, header, mut dst)?
+            let failed = try {
+                r.feed(mut f, bad, mut dst)?
+                r.finish(mut f, mut dst)?
+                false
+            } catch { HostError { message } => !message.contains("private") }
+            assert failed
+            assert !std.text.from_utf8_slice(dst.view_of())?.contains("private")
+        }
+    }
+}
+
+test "short SQL spans check the entire tail and every escape position" {
+    let data = Vec.filled<u8>(65, 'A')
+    for n in 16..66 {
+        assert sql_simple(data[0..n])
+        for i in 0..n {
+            for b in [0u8, 10, 13, 26, 34, 39, 92] {
+                data[i] = b
+                assert !sql_simple(data[0..n])
+            }
+            data[i] = 'A'
+        }
+    }
+}
+
+test "repeated plugin cells preserve counts and invalidate on changes and new statements" {
+    provide { std.tasks.PoolTasks } {
+        let f = statement_test_state()
+        defer f.ids.wipe()
+        let schema = SqlSchema { name: "wp_plugin", columns: [SqlColumn { name: "body" }] }
+        let out = std.bytes.Bytes.new()
+        let input = "INSERT INTO `wp_plugin` VALUES ('anna@real.test'),('anna@real.test'),('safe'),('bob@real.test'),('bob@real.test');"
+        sql_dispatch(input, mut schema, mut f, mut out)?
+        let a = f.ids.email(f.ids.by_email("anna@real.test"))
+        let b = f.ids.email(f.ids.by_email("bob@real.test"))
+        assert std.text.from_utf8_slice(out.view_of())?.contains("('$a'),('$a'),('safe'),('$b'),('$b')")
+        assert f.report.get("wp_plugin")?.emails == 4
+        f.ids.register(13, "bob@real.test", "b")
+        sql_dispatch("INSERT INTO `wp_plugin` VALUES ('bob@real.test'),('bob@real.test');", mut schema, mut f, mut out)?
+        assert std.text.from_utf8_slice(out.view_of())?.ends_with("('user-13@example.invalid'),('user-13@example.invalid');\n")
+        assert f.report.get("wp_plugin")?.emails == 6
+    }
+}
+
+test "identical values in different key contexts are scanned independently" {
+    provide { std.tasks.PoolTasks } {
+        let f = statement_test_state()
+        defer f.ids.wipe()
+        let schema = SqlSchema { name: "wp_contacts", columns: [SqlColumn { name: "field_key" }, SqlColumn { name: "field_value" }] }
+        let out = std.bytes.Bytes.new()
+        sql_dispatch("INSERT INTO `wp_contacts` VALUES ('title','Berlin'),('city','Berlin');", mut schema, mut f, mut out)?
+        let text = std.text.from_utf8_slice(out.view_of())?
+        assert text.contains("('title','Berlin')") && !text.contains("('city','Berlin')")
+    }
+}
+
+test "SQL quote and decode agree with scalar escaping across block boundaries" {
+    let source = Vec.filled<u8>(80, 'a')
+    let quoted = Vec.filled<u8>(162, 0)
+    let decoded = Vec.filled<u8>(160, 0)
+    for n in [15u64, 16, 17, 31, 32, 33, 63, 64, 65, 80] {
+        for offset in 0..n {
+            for b in [0u8, 8, 9, 10, 13, 26, 34, 39, 92, 255] {
+                source[offset] = b
+                let used = sql_quote_short(source[0..n], mut quoted.view_of_mut())
+                let escape = sql_escape(b)
+                assert used == n + (if escape == 0 { 2 } else { 3 })
+                assert quoted[0] == 39 && quoted[used-1] == 39
+                if escape != 0 { assert quoted[offset+1] == 92 && quoted[offset+2] == escape }
+                let count = decode_sql(quoted[1..used-1], mut decoded.view_of_mut())
+                assert count == n && std.bytes.eq(decoded[0..n], source[0..n])
+            }
+            source[offset] = 'a'
+        }
+    }
+    for i in 0..source.len() { source[i] = if i % 2 == 0 { 39 } else { 92 } }
+    let used = sql_quote_short(source, mut quoted.view_of_mut())
+    assert used == 162
+    assert decode_sql(quoted[1..161], mut decoded.view_of_mut()) == 80
+    assert std.bytes.eq(decoded[0..80], source)
+}
+
+test "large plain scans preserve ordering, whitespace, counts and rollback" {
+    provide { std.tasks.PoolTasks } {
+        let f = statement_test_state()
+        defer f.ids.wipe()
+        f.ids.register(13, "anna@real.test", "a")
+        let schema = SqlSchema { name: "wp_plugin", columns: [SqlColumn { name: "body" }] }
+        let out = std.bytes.Bytes.new()
+        let input = std.bytes.Bytes.new()
+        let expected = std.bytes.Bytes.new()
+        input.push_str("INSERT INTO `wp_plugin` VALUES   ")
+        expected.push_str("INSERT INTO `wp_plugin` VALUES ")
+        for i in 0..4096 {
+            if i != 0 { input.push_byte(','); expected.push_byte(',') }
+            if i >= 2048 && i % 2 == 0 {
+                input.push_str("('anna@real.test')")
+                expected.push_str("('user-13@example.invalid')")
+            } else {
+                input.push_str("('safe$i),(it''s safe')")
+                expected.push_str("('safe$i),(it''s safe')")
+            }
+        }
+        input.push_byte(';')
+        expected.push_str(";\n")
+        sql_dispatch(input.view_of(), mut schema, mut f, mut out)?
+        assert std.bytes.eq(out.view_of(), expected.view_of())
+        assert f.report.get("wp_plugin")?.rows == 4096
+        assert f.report.get("wp_plugin")?.emails == 1024
+        input.truncate(input.len() - 1)
+        input.push_str(",('bad','extra');")
+        assert (try sql_dispatch(input.view_of(), mut schema, mut f, mut out)).is_err()
+        assert std.bytes.eq(out.view_of(), expected.view_of())
+        assert f.report.get("wp_plugin")?.rows == 4096
+        assert f.report.get("wp_plugin")?.emails == 1024
+    }
+}
+
+test "SQL preserves unknown escapes and decodes doubled quotes at vector boundaries" {
+    let source = Vec.filled<u8>(67, 'a')
+    let decoded = Vec.filled<u8>(67, 0)
+    for i in [15u64, 16, 17, 31, 32, 33, 63, 64, 65] {
+        source[i] = 92
+        source[i+1] = 'q'
+        assert decode_sql(source, mut decoded.view_of_mut()) == 67
+        assert std.bytes.eq(source, decoded)
+        source[i] = 39
+        source[i+1] = 39
+        assert decode_sql(source, mut decoded.view_of_mut()) == 66
+        assert std.bytes.eq(source[0..i+1], decoded[0..i+1])
+        assert std.bytes.eq(source[i+2..67], decoded[i+1..66])
+        source[i] = 'a'
+        source[i+1] = 'a'
+    }
+}

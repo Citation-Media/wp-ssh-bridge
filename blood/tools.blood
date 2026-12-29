@@ -1,0 +1,185 @@
+namespace bridge
+
+// Escape untrusted terminal controls before adding our own colour sequences.
+priv fn diagnostic(raw: str) -> str {
+    let lines: Vec<str> = []
+    for line in raw.split("\n") { lines.push(std.text.escape_term_hazards(line)) }
+    std.text.join(lines, "\n")
+}
+
+priv fn ui(level: str, raw: str) needs { std.sys.Stdio } {
+    let message = diagnostic(raw)
+    let (symbol, color) = match level {
+        "success" => ("✓", "32")
+        "warning" => ("!", "33")
+        "error" => ("✗", "31")
+        _ => ("•", "36")
+    }
+    let icon = if std.sys.Stdio.is_tty(1) { "\x1b[${color}m$symbol\x1b[0m" } else { symbol }
+    if level is "error" | "warning" { std.sys.Stdio.eprintln("$icon $message") }
+    else { std.sys.Stdio.write_out("$icon $message\n") catch { std.sys.IoError { .. } => return } }
+}
+
+priv fn command_text(output: str, label: str, error: bool, filtered: bool) needs { std.sys.Stdio } {
+    if trim_space(output).is_empty() { return }
+    let prefix = label.clone()
+    while prefix.len() < 6 { prefix.push(" ") }
+    prefix.push(" │ ")
+    if std.sys.Stdio.is_tty(1) {
+        let color = match label { "remote" => "35", "rsync" => "34", _ => if error { "33" } else { "90" } }
+        prefix = "\x1b[${color}m$prefix\x1b[0m"
+    }
+    let warned: Set<str> = Set.new()
+    let suppressed: u64 = 0
+    for line in output.lines() {
+        if filtered {
+            let lower = std.text.ascii_lower_str(trim_space(line))
+            if lower.starts_with("warning:") || lower.starts_with("php warning:") {
+                if warned.contains(line) { suppressed += 1; continue }
+                warned.insert(line.clone())
+            }
+        }
+        let text = if line.is_empty() { "" } else { "$prefix${std.text.escape_term_hazards(line)}" }
+        if error { std.sys.Stdio.eprintln(text) }
+        else { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return } }
+    }
+    if suppressed > 0 { std.sys.Stdio.eprintln("${prefix}Warning: repeated similar warnings suppressed ($suppressed repeated warnings suppressed)") }
+}
+
+priv fn tool_command(root: str, argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    if !root.is_empty() { std.sys.in_dir(mut cmd, root) }
+    cmd
+}
+
+priv fn tool_failure(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => if code == 0 { "" } else { "exit status $code" }
+        .Signal { number } => "signal: $number"
+        .Unknown => "unknown exit status"
+    }
+}
+
+priv fn tool_parts(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) is ' ' | '\n' | '\t' | '\r' | 11 | 12 {
+            if i > start { words.push(text[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    if start < text.len() { words.push(text[start..text.len()].clone()) }
+    words
+}
+
+priv fn run_tool(root: str, argv: Vec<str>, mode: str, label: str) -> str
+    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let cmd = tool_command(root, argv)
+    if mode == "silent" { cmd.stdout = .Null; cmd.stderr = .Null }
+    if mode == "output" { cmd.stderr = .Null }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail HostError { message: "exec: ${quote_yaml(argv[0])}: executable file not found in $$PATH" }
+        std.sys.IoError { kind, .. } => fail HostError { message: "${argv[0]}: ${kind.message()}" }
+    }
+    let message = tool_failure(out.status)
+    if mode == "query" { command_text(out.stderr, label, true, false) }
+    if !message.is_empty() {
+        if mode is "filtered" | "show" | "vanished" {
+            command_text(out.stdout, label, false, false)
+            command_text(out.stderr, label, true, mode == "filtered")
+        }
+        if mode == "vanished" && message == "exit status 24" {
+            ui("warning", "Continuing after rsync warning: remote files vanished during transfer.")
+            return ""
+        }
+        if (mode is "extensions" | "details") && !trim_space(out.stderr).is_empty() {
+            message.push(": ")
+            message.push(std.text.join(tool_parts(out.stderr), " "))
+        }
+        fail HostError { message }
+    }
+    out.stdout
+}
+
+priv fn tar_diagnostic(out: std.sys.Output) -> str {
+    let message = tool_failure(out.status)
+    if !message.is_empty() && !trim_space(out.stderr).is_empty() {
+        message.push(": ")
+        message.push(std.text.join(tool_parts(out.stderr), " "))
+    }
+    message
+}
+
+// Extraction verifies the complete archive. A producer may return status 1
+// when a file changed under it, even though extraction succeeded.
+priv fn tar_result(pull: bool, producer: std.sys.Output, extractor: std.sys.Output) fails { HostError } {
+    let source = if pull { "remote tar" } else { "local tar" }
+    let target = if pull { "local extract" } else { "remote extract" }
+    let left = tar_diagnostic(producer)
+    let right = tar_diagnostic(extractor)
+    let warning = producer.status is .Code { code: 1 }
+    if !right.is_empty() {
+        let message = "$target: $right"
+        if !left.is_empty() && (pull || (!warning && !(producer.status is .Signal { number: 13 }))) {
+            message.push(" ($source: $left)")
+        }
+        fail HostError { message }
+    }
+    if !left.is_empty() && !warning { fail HostError { message: "$source: $left" } }
+}
+
+// A failed write often means the extractor ran out of space or could not
+// enter its directory. Give it time to report why, but never block cleanup.
+priv fn interrupted_extract(move dst: std.sys.IoChild, pull: bool) -> HostError needs { std.sys.Process } {
+    dst.close_stdin()
+    if (dst.wait_within(5_000_000_000) ?? .None).is_some() {
+        if (try std.sys.IoChild.close(move dst)) is .Ok(out) {
+            let message = tar_diagnostic(out)
+            if !message.is_empty() {
+                let target = if pull { "local extract" } else { "remote extract" }
+                return HostError { message: "$target: $message" }
+            }
+        }
+    } else {
+        std.sys.IoChild.abort(move dst)
+    }
+    HostError { message: "file transfer interrupted" }
+}
+
+// Connect two argument vectors without a local shell. Reap both sides even
+// after an early EOF, preserving failures from either tar or SSH.
+priv fn pipe_tools(root: str, first: Vec<str>, last: Vec<str>)
+    needs { std.sys.Process } fails { HostError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    let src = std.sys.spawn_io(tool_command(root, first), options) catch {
+        std.sys.IoError { .. } => fail HostError { message: "cannot start ${first[0]}" }
+    }
+    let dst = std.sys.spawn_io(tool_command(root, last), std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => {
+            std.sys.IoChild.abort(move src)
+            fail HostError { message: "cannot start ${last[0]}" }
+        }
+    }
+    let pull = first[0] == "ssh"
+    let block = std.bytes.Bytes.with_capacity(131072)
+    try {
+        while src.read_stdout_some(mut block)? > 0 {
+            dst.write_all(block.view_of())?
+            sql_clear(mut block)
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.IoChild.abort(move src)
+            fail interrupted_extract(move dst, pull)
+        }
+    }
+    dst.close_stdin()
+    let left = try std.sys.IoChild.close(move src)
+    let right = try std.sys.IoChild.close(move dst)
+    let .Ok(extractor) = right else { fail HostError { message: "file transfer interrupted" } }
+    let .Ok(producer) = left else { fail HostError { message: "file transfer interrupted" } }
+    tar_result(pull, producer, extractor)?
+}

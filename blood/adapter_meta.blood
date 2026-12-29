@@ -1,0 +1,83 @@
+namespace bridge
+
+// Key names are case-sensitive except for the broad personal-data and
+// credential checks. The latter use Unicode simple folding against ASCII.
+priv fn folded_meta_key(key: str) -> str {
+    let lower = std.text.ascii_lower_str(key)
+    if lower.contains("ſ") { lower = lower.replace("ſ", "s") }
+    if lower.contains("K") { lower = lower.replace("K", "k") }
+    lower
+}
+
+priv fn personal_key(key: str) -> bool {
+    for word in [
+        "email", "e-mail", "phone", "firstname", "first_name", "lastname", "last_name", "fullname",
+        "full_name", "address", "postcode", "postal", "useragent", "user_agent", "iban", "ustid",
+        "taxid", "tax_id", "birth", "company", "transaction", "stripe", "ppcp", "paypal", "klarna",
+        "mollie", "payer", "token", "secret", "password", "apikey", "api_key", "payment_meta", "user_info",
+    ] { if key.contains(word) { return true } }
+    // Short identifiers need token boundaries. Mobile and zip only
+    // require a left boundary. The address match above covers ip_address.
+    let start: u64 = 0
+    for end in 0..key.len() + 1 {
+        if end < key.len() && key.byte(end) != '_' { continue }
+        let word = key[start..end]
+        if word is "city" | "ip" | "bic" | "vat" | "dob" { return true }
+        if word.starts_with("mobile") || word.starts_with("zip") { return true }
+        start = end + 1
+    }
+    false
+}
+
+priv fn gateway_key(key: str) -> bool {
+    if key.starts_with("mollie-payments-for-woocommerce_") { return true }
+    if !key.starts_with("woocommerce_") && !key.starts_with("woocommerce-") { return false }
+    let rest = key[12..key.len()]
+    for gateway in [
+        "stripe", "ppcp", "ppec", "paypal", "mollie", "klarna", "kco", "braintree", "square",
+        "authorize", "amazon", "woocommerce_payments",
+    ] { if rest.starts_with(gateway) { return true } }
+    false
+}
+
+priv fn matches_meta(patterns: Vec<MetaPattern>, key: str) -> bool {
+    for pattern in patterns {
+        let matched = match pattern {
+            .Akismet => key.starts_with("akismet_"),
+            .Transient => key.starts_with("_transient_") || key.starts_with("_site_transient_"),
+            .SiteTransient => key.starts_with("_site_transient_"),
+            .WooCart => key.starts_with("_woocommerce_persistent_cart") || key is "_woocommerce_tracks_anon_id" | "wc_last_active",
+            .WooSession => key.starts_with("_wc_session_"),
+            .WooGateway => gateway_key(key),
+            .CoarseLocation => key is "billing_country" | "_billing_country" | "billing_state" | "_billing_state" |
+                "shipping_country" | "_shipping_country" | "shipping_state" | "_shipping_state",
+            .MenuItem => key.starts_with("_menu_item_"),
+            .Attribute => key.starts_with("attribute_"),
+            .UserRoles => key.ends_with("_user_roles"),
+        }
+        if matched { return true }
+    }
+    false
+}
+
+// A keep exception cannot rescue a dropped row or override a strategy.
+// Protected values still go through the email scan. The caller checks
+// sensitive_only_in_map against the row's object ID, never the key alone.
+pub fn classify_meta(meta: MetaRule, key: str) -> MetaKeyVerdict {
+    if meta.drop_keys.contains(key) || matches_meta(meta.drop_patterns, key) {
+        return MetaKeyVerdict { kind: .Drop }
+    }
+    if matches_meta(meta.keep_patterns, key) { return MetaKeyVerdict {} }
+    let strategy = meta.keys.get(key) ?? ""
+    if !strategy.is_empty() { return MetaKeyVerdict { kind: .Strategy, strategy } }
+    if meta.protect_keys.contains(key) || matches_meta(meta.protect_patterns, key) {
+        return MetaKeyVerdict { kind: .Protected, phrase: meta.phrase_keys.contains(key) }
+    }
+    let sensitive = match meta.sensitive_pattern {
+        .None => false,
+        .Personal => personal_key(folded_meta_key(key)),
+        .Credential => pii_credential(folded_meta_key(key)),
+    }
+    if sensitive { return MetaKeyVerdict { kind: .Sensitive } }
+    MetaKeyVerdict {}
+}

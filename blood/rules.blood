@@ -1,0 +1,390 @@
+namespace bridge
+@derive(std.Json)
+priv struct TableReport {
+    rows: u64 = 0
+    dropped: u64 = 0
+    emails: u64 = 0
+    other: u64 = 0
+    rule: u64 = 0
+    missing: Vec<str> = []
+}
+
+priv struct FilterState {
+    prefix: str
+    spec: PseudonymizeSpec
+    ids: Identities
+    names: Names
+    keep: Set<str> = Set.new()
+    stats: ScanStats = ScanStats {}
+    report: Map<str,TableReport> = Map.new()
+    meta_table: str = ""
+    meta_cache: Map<str,MetaKeyVerdict> = Map.new()
+}
+
+priv fn missing_names(mut dst: Vec<str>, columns: Vec<SqlColumn>, ops: Map<str,str>) {
+    let keys = ops.keys_view().to_vec()
+    keys.sort()
+    for name in keys {
+        let found = for col in columns { if col.name == name { break true } } else { false }
+        if !found { dst.push(name.clone()) }
+    }
+}
+
+priv fn add_counts(mut f: FilterState, name: str, columns: Vec<SqlColumn>, rows: u64, dropped: u64) {
+    let report = f.report.remove(name) ?? TableReport {}
+    if report.rule == 0 {
+        let (site, relative) = relative_table(name, f.prefix)
+        if f.spec.tables.get_view(relative) is .Some(rule) {
+            if site.is_empty() || !rule.global {
+                report.rule = 1
+                missing_names(mut report.missing, columns, rule.columns)
+                for c in rule.conditions { missing_names(mut report.missing, columns, c.columns) }
+            }
+        }
+    }
+    report.rows += rows
+    report.dropped += dropped
+    report.other += f.stats.other
+    report.emails += f.stats.emails
+    f.stats = ScanStats {}
+    f.report.insert(name.clone(), report)
+}
+
+@overflow(wrap)
+priv fn identifier(v: [u8]) -> u64 {
+    let id: u64 = 0
+    for b in v {
+        if !scan_digit(b) {
+            let hash: u64 = 14695981039346656037
+            for c in v { hash = (hash ^ c.to_u64()) * 1099511628211 }
+            return hash | (1u64 << 62)
+        }
+        id = id * 10 + (b-'0').to_u64()
+    }
+    id
+}
+
+
+priv struct RowState {
+    person: Option<Person> = .None
+    exempt: u64 = NO_COLUMN
+    opts: ScanOptions = ScanOptions {}
+}
+
+priv fn resolve_person(ids: Identities, l: RowLayout, cells: Vec<SqlCell>) -> Person {
+    if l.user != NO_COLUMN {
+        let user = identifier(cells[l.user].value())
+        if user > 0 && ids.known(user) { return ids.user(user) }
+    }
+    if l.email != NO_COLUMN && !cells[l.email].value().is_empty() {
+        return ids.by_email(std.text.from_utf8_lossy(cells[l.email].value()))
+    }
+    if l.link != NO_COLUMN && !l.link_map.is_empty() {
+        if ids.recall(l.link_map, identifier(cells[l.link].value())) is .Some(p) { return p }
+    }
+    let key = std.bytes.Bytes.new()
+    key.push_str("${l.site}|${l.rule_name}:")
+    key.push_bytes(cells[l.row].value())
+    ids.row(key)
+}
+
+@inline
+priv fn row_person(mut r: RowState, ids: Identities, l: RowLayout, cells: Vec<SqlCell>) -> Person {
+    if r.person is .Some(p) { return p }
+    let p = resolve_person(ids, l, cells)
+    r.person = .Some(p)
+    p
+}
+
+priv fn matches(c: Condition, cells: Vec<SqlCell>) -> bool {
+    if c.index == NO_COLUMN { return false }
+    let v = cells[c.index].value()
+    for item in c.values { if std.slice.eq(v, item) { return true } }
+    false
+}
+
+priv fn auto_person(ids: Identities, l: RowLayout, cells: Vec<SqlCell>, name: [u8]) -> Person {
+    if l.auto_email != NO_COLUMN && !cells[l.auto_email].is_empty() {
+        return ids.by_email(std.text.from_utf8_lossy(cells[l.auto_email].value()))
+    }
+    ids.row("name:${std.text.lower(std.text.from_utf8_lossy(name))}")
+}
+
+priv fn note_name(mut names: Names, mut r: RowState, name: [u8], p: Person) {
+    if names.note(name, p) is .Some(entry) { r.opts.row.push(entry) }
+}
+
+priv fn learn_pair(mut f: FilterState, mut r: RowState, l: RowLayout, cells: Vec<SqlCell>, first: u64, last: u64, auto: bool) {
+    if first == NO_COLUMN || last == NO_COLUMN || cells[first].is_empty() || cells[last].is_empty() { return }
+    let left = cells[first].value()
+    let right = cells[last].value()
+    let full = std.bytes.Bytes.with_capacity(left.len() + 1 + right.len())
+    full.push_bytes(left)
+    full.push_byte(' ')
+    full.push_bytes(right)
+    let p = if auto { auto_person(f.ids, l, cells, full) } else { row_person(mut r, f.ids, l, cells) }
+    note_name(mut f.names, mut r, full, p)
+}
+
+priv fn learn_row(mut f: FilterState, mut r: RowState, l: RowLayout, cells: Vec<SqlCell>) {
+    for link in l.links {
+        if link.condition is .Some(c) { if !matches(c, cells) { continue } }
+        let id = identifier(cells[link.index].value())
+        if link.store {
+            let p = row_person(mut r, f.ids, l, cells)
+            f.ids.remember(link.name, id, p)
+        } else { f.ids.mark(link.name, id) }
+    }
+    for i in l.phrases { if !cells[i].is_empty() { f.names.protect(cells[i].value()) } }
+    if l.skip_name is .Some(skip) { if matches(skip, cells) { return } }
+    learn_pair(mut f, mut r, l, cells, l.first, l.last, false)
+    for i in l.full {
+        if cells[i].is_empty() { continue }
+        let p = row_person(mut r, f.ids, l, cells)
+        note_name(mut f.names, mut r, cells[i].value(), p)
+    }
+}
+
+priv fn identity_value(p: Person, kind: PIIClass) -> str {
+    match kind {
+        .FirstName => p.first()
+        .LastName => p.last()
+        .FullName => p.display()
+        .Login => p.slug()
+        _ => ""
+    }
+}
+
+priv fn fixed_replacement(strategy: str) -> Option<str> {
+    match strategy {
+        "street" => .Some("Example Street 1")
+        "city" => .Some("Example City")
+        "postcode" => .Some("12345")
+        "company" => .Some("Example Company")
+        "phone" => .Some(scan_placeholder(.Phone))
+        "user_agent" => .Some("Pseudonymized")
+        "text" => .Some("Pseudonymized text.")
+        "password" => .Some("!pseudonymized")
+        "blank" => .Some("")
+        _ => .None
+    }
+}
+
+// Write straight into the reusable SQL cell. In particular, literal
+// replacements need no temporary string or byte vector per column.
+priv fn set_replacement(mut cell: SqlCell, strategy: str, ids: Identities, p: Person, unique: bool) fails { HostError } {
+    if strategy.starts_with("constant:") { cell.set(strategy[9..strategy.len()]); return }
+    if unique && strategy is "street" | "city" | "postcode" | "company" | "phone" | "ip" | "user_agent" | "text" {
+        let token = ids.token(cell.value())
+        cell.set(token)
+        return
+    }
+    match strategy {
+        "email" => cell.set(ids.email(p))
+        "first_name" => cell.set(p.first())
+        "last_name" => cell.set(p.last())
+        "full_name" => cell.set(p.display())
+        "login" => cell.set(p.slug())
+        "ip" => {
+            let v = cell.value()
+            let kind = if std.bytes.find_byte(v, 0, v.len(), ':') < v.len() { ScanKind.IPv6 } else { ScanKind.IPv4 }
+            cell.set(scan_placeholder(kind))
+        }
+        "token" => {
+            let token = ids.token(cell.value())
+            cell.set(token)
+        }
+        "logins" => {
+            let renamed = rename_logins(cell.value(), ids) catch { InvalidLogins { message } => fail HostError { message } }
+            cell.set(renamed)
+        }
+        _ => {
+            let .Some(value) = fixed_replacement(strategy) else { fail HostError { message: "unknown pseudonymization strategy" } }
+            cell.set(value)
+        }
+    }
+}
+
+priv fn rewrite_meta(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>, verdict: MetaKeyVerdict) fails { HostError } {
+    if verdict.kind is .Plain | .Drop | .Protected { return }
+    let strategy = verdict.strategy.clone()
+    let v = cells[l.value].value()
+    if verdict.kind == .Sensitive {
+        if is_boolean_like(v) { return }
+        let .Some(m) = l.meta else { return }
+        let only = m.sensitive_only_in_map
+        if !only.is_empty() && (l.object == NO_COLUMN ||
+            !f.ids.marked("${l.site}|$only", identifier(cells[l.object].value()))) { return }
+        strategy = "blank"
+    }
+    if !cells[l.value].is_empty() {
+        if strategy == "email" { r.person = .Some(f.ids.by_email(std.text.from_utf8_lossy(v))) }
+        if (strategy is "first_name" | "last_name") && l.object != NO_COLUMN {
+            let object = std.text.from_utf8_lossy(cells[l.object].value())
+            let scope = name_scope(std.text.from_utf8_lossy(cells[l.key].value()))
+            let p = row_person(mut r, f.ids, l, cells)
+            f.names.part("${l.site}|${l.rule_name}|$object|$scope", v, strategy == "first_name", p)
+        }
+    }
+    apply_column(mut f, mut r, l, mut cells, ColumnOp { index: l.value, strategy })?
+}
+
+// WordPress repeats the same handful of keys on thousands of rows.
+// Bound the cache even when a plugin uses one key per record.
+priv fn meta_verdict(mut f: FilterState, l: RowLayout, meta: MetaRule, raw: [u8]) -> MetaKeyVerdict {
+    if f.meta_table != l.name {
+        f.meta_table = l.name.clone()
+        f.meta_cache = Map.new()
+    }
+    let key = std.text.from_utf8_lossy(raw)
+    if f.meta_cache.lookup(key) is .Some(verdict) { return verdict }
+    let verdict = classify_meta(meta, key)
+    if key.len() <= 256 && f.meta_cache.len() < 4096 { f.meta_cache.insert(key, verdict.clone()) }
+    verdict
+}
+
+priv fn apply_rule(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>) -> bool fails { HostError } {
+    if l.register {
+        f.ids.register(identifier(cells[l.id].value()), std.text.from_utf8_lossy(cells[l.address].value()), std.text.from_utf8_lossy(cells[l.login].value()))
+    }
+    let verdict = MetaKeyVerdict {}
+    if l.meta is .Some(m) {
+        verdict = meta_verdict(mut f, l, m, cells[l.key].value())
+        if verdict.kind == .Drop && !row_person(mut r, f.ids, l, cells).kept { return false }
+        if verdict.kind == .Protected {
+            r.exempt = l.value
+            if verdict.phrase && !cells[l.value].is_empty() { f.names.protect(cells[l.value].value()) }
+        }
+    }
+    learn_row(mut f, mut r, l, cells)
+    apply_ops(mut f, mut r, l, mut cells)?
+    if l.meta.is_some() { rewrite_meta(mut f, mut r, l, mut cells, verdict)? }
+    true
+}
+
+priv fn auto_key_value(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>) {
+    if l.ruled || l.key == NO_COLUMN || cells[l.key].is_empty() || cells[l.value].is_empty() { return }
+    let key = std.text.from_utf8_lossy(cells[l.key].value())
+    if l.protected.contains(key) { r.exempt = l.value; return }
+    let class = classify_key(key)
+    let v = cells[l.value].value()
+    if class == .FullName {
+        let p = auto_person(f.ids, l, cells, v)
+        note_name(mut f.names, mut r, v, p)
+    } else if (class is .FirstName | .LastName) && l.object != NO_COLUMN {
+        let object = "${l.site}|${l.name}|${std.text.from_utf8_lossy(cells[l.object].value())}"
+        f.names.part("$object|${name_scope(key)}", v, class == .FirstName, f.ids.row("form:$object"))
+    }
+    if redact_class(class, v, f.ids, f.keep) is .Some(text) {
+        cells[l.value].set(text)
+        f.stats.other += 1
+    }
+}
+
+priv fn packed_ip(n: u64) -> Vec<u8> {
+    if n == 4 { return [192,0,2,1] }
+    if n == 16 { return [0,0,0,0,0,0,0,0,0,0,255,255,192,0,2,1] }
+    Vec.filled<u8>(n, 0)
+}
+
+priv fn apply_auto(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>) {
+    for pair in l.auto_names {
+        learn_pair(mut f, mut r, l, cells, pair.first, pair.last, true)
+    }
+    for i in l.auto_full {
+        if cells[i].is_empty() { continue }
+        let v = cells[i].value()
+        note_name(mut f.names, mut r, v, auto_person(f.ids, l, cells, v))
+    }
+    let person: Option<Person> = .None
+    if l.auto_email != NO_COLUMN && !cells[l.auto_email].is_empty() && !l.automatic.is_empty() {
+        person = .Some(f.ids.by_email(std.text.from_utf8_lossy(cells[l.auto_email].value())))
+    }
+    for field in l.automatic {
+        let i = field.index
+        if cells[i].rewritten || cells[i].is_empty() { continue }
+        let v = cells[i].value()
+        let col = l.columns[i]
+        if col.kind == .Number {
+            if v.len() < 3 { continue }
+            cells[i].set_zero()
+        } else if col.binary && field.kind == .IP {
+            cells[i].set(packed_ip(v.len()))
+        } else {
+            let text = if person.is_some() && (field.kind is .FirstName | .LastName | .FullName | .Login) {
+                let .Some(p) = person else { continue }
+                identity_value(p, field.kind)
+            } else {
+                let .Some(repl) = redact_class(field.kind, v, f.ids, f.keep) else { continue }
+                if col.unique { f.ids.token(v) } else { repl }
+            }
+            cells[i].set(text)
+        }
+        f.stats.other += 1
+    }
+    auto_key_value(mut f, mut r, l, mut cells)
+}
+
+priv fn rewrite_row(mut f: FilterState, layout: RowLayout, mut cells: Vec<SqlCell>) -> bool fails { HostError } {
+    let r = RowState {}
+    if layout.ruled && !apply_rule(mut f, mut r, layout, mut cells)? { return false }
+    if r.person.is_none() && !f.spec.keep_user_ids.is_empty() && layout.user != NO_COLUMN {
+        let _ = row_person(mut r, f.ids, layout, cells)
+    }
+    let kept = if r.person is .Some(p) { p.kept } else { false }
+    if !kept && !layout.scan_only { apply_auto(mut f, mut r, layout, mut cells) }
+    scan_cells(f.ids, f.names, f.keep, layout, mut cells, mut r, kept, mut f.stats)
+    true
+}
+
+priv fn scan_cells(ids: Identities, names: Names, keep: Set<str>, layout: RowLayout,
+    mut cells: Vec<SqlCell>, mut r: RowState, kept: bool, mut stats: ScanStats) {
+    for i in layout.strings {
+        let c = cells[i]
+        if c.repeat_emails != 0 || c.repeat_other != 0 {
+            stats.emails += c.repeat_emails
+            stats.other += c.repeat_other
+            continue
+        }
+        if c.rewritten || c.null || c.raw.len() < 3 || (!c.quoted && !c.hex) { continue }
+        r.opts.emails_only = kept || layout.exempt.contains(i) || i == r.exempt
+        let emails = stats.emails
+        let other = stats.other
+        if scan_value(c.value(), ids, names, keep, r.opts, mut stats, 0) is .Some(out) {
+            if !std.slice.eq(out, c.value()) { cells[i].set(out) }
+        }
+        if layout.scan_only {
+            cells[i].repeat_emails = stats.emails - emails
+            cells[i].repeat_other = stats.other - other
+        }
+    }
+}
+
+priv fn apply_column(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>,
+    op: ColumnOp) fails { HostError } {
+    let i = op.index
+    if cells[i].is_empty() || cells[i].rewritten { return }
+    let p = row_person(mut r, f.ids, l, cells)
+    if p.kept { return }
+    // Preserve hex notation and character-set introducers.
+    if !op.literal.is_empty() && cells[i].quoted && cells[i].content == 1 {
+        cells[i].literal.push_bytes(op.literal)
+        cells[i].rewritten = true
+    } else {
+        set_replacement(mut cells[i], op.strategy, f.ids, p, l.columns[i].unique)?
+    }
+    f.stats.other += 1
+}
+
+priv fn apply_ops(mut f: FilterState, mut r: RowState, l: RowLayout, mut cells: Vec<SqlCell>) fails { HostError } {
+    for i in 0..l.ops.len() {
+        apply_column(mut f, mut r, l, mut cells, l.ops[i])?
+    }
+    for i in 0..l.conditions.len() {
+        if matches(l.conditions[i], cells) {
+            for j in 0..l.conditions[i].ops.len() {
+                apply_column(mut f, mut r, l, mut cells, l.conditions[i].ops[j])?
+            }
+        }
+    }
+}

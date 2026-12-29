@@ -1,0 +1,109 @@
+namespace bridge
+
+@derive(std.Json)
+priv struct DumpSource { prefix: str, source: str }
+
+@derive(std.Json)
+priv struct DumpPlan { prefix: str, pairs: Vec<DomainReplacement> }
+
+@derive(std.Json)
+priv struct DumpEdits {
+    pairs: Vec<DomainReplacement>
+    leftovers: Map<str, Vec<str>>
+}
+
+priv fn pull_pairs(cfg: Config, old: str) -> Vec<DomainReplacement> needs { Platform } fails { HostError } {
+    let local = url_read("url-local")?
+    ordered_pairs(url_pairs(cfg.pull, old, local, false)?)
+}
+
+// Try the streaming rewrite while staging. Missing or unsupported dumps
+// fall back to the live database after a successful import.
+priv fn prepare_url_rewrite(cfg: Config) -> str needs { Platform } fails { HostError } {
+    if value(cfg, "skip_search_replace") == "true" { return "" }
+    let raw = url_read("url-source")?
+    if raw.is_empty() { return "" }
+    let source = std.json.decode<DumpSource>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid dump URL metadata" }
+    }
+    let pairs = pull_pairs(cfg, source.source)?
+    if pairs.is_empty() { return "" }
+    std.json.encode(DumpPlan { prefix: source.prefix, pairs })
+}
+
+// Unique indexes are left to WP-CLI to avoid an import failure if two
+// values would become identical. Keep one progress result for the batch.
+priv fn leftover_urls(edits: DumpEdits) needs { WordPress } fails { HostError } {
+    let tables = edits.leftovers.keys()
+    if tables.is_empty() { return }
+    tables.sort()
+    for table in tables {
+        let columns = edits.leftovers.get(table) ?? []
+        columns.sort()
+        let include = "--include-columns="
+        include.push(std.text.join(columns, ","))
+        for pair in edits.pairs {
+            let cmd = WPCommand {
+                side: "local", mode: "filtered",
+                args: ["search-replace", pair.old.clone(), pair.new.clone(), table.clone(),
+                    "--all-tables-with-prefix", include.clone(), "--precise", "--no-report"]
+            }
+            let _ = WordPress.run(cmd) catch {
+                HostError { message } => {
+                    WordPress.report("error", "Replacing WordPress URLs in unique columns failed: $message")
+                    fail HostError { message }
+                }
+            }
+        }
+    }
+    WordPress.report("success", "WordPress URLs in unique columns replaced")
+}
+
+priv fn live_urls(pairs: Vec<DomainReplacement>) needs { Platform, WordPress } fails { HostError } {
+    let network = wp_multisite(.Local)
+    let blogs: Vec<str> = []
+    if network {
+        let list = WordPress.run(WPCommand { side: "local", mode: "output", args: ["site", "list", "--field=url"] }) ?? ""
+        for line in list.lines() {
+            let blog = trim_space(line)
+            if !blog.is_empty() { blogs.push(blog) }
+        }
+    }
+    // A failed or empty blog listing falls back to one unscoped run.
+    if blogs.is_empty() { blogs.push("") }
+    for blog in blogs {
+        for pair in pairs { replace_urls(.Local, pair, blog)? }
+    }
+    // All blogs must still be addressable by their old URLs while the
+    // individual search-replace commands run.
+    if network {
+        for pair in pairs { update_network(.Local, pair)? }
+    }
+}
+
+priv fn local_urls(t: Transfer, cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    if !t.importing || value(cfg, "skip_search_replace") == "true" { return }
+    let state = url_read("url-state")?
+    if state.is_empty() { return }
+    provide { WordPress.Live() } {
+        if state != "live" {
+            let edits = std.json.decode<DumpEdits>(state) catch {
+                std.json.Bad { .. } => fail HostError { message: "invalid dump URL edits" }
+            }
+            if t.clone { clone_url_defines(t, cfg, edits.pairs)? }
+            return leftover_urls(edits)?
+        }
+        let source = stored_site_url()?
+        let pairs = pull_pairs(cfg, source)?
+        if pairs.is_empty() {
+            if t.clone {
+                send("info", "Keeping the source site URL: no target URL is configured. Set local_url, WP_SSH_PULL_LOCAL_URL, or --local-url, or add a pull domain mapping, to move the clone to another domain.")?
+            } else {
+                send("warning", "Skipping WordPress URL replacement because no configured replacement pairs exist and the old or new URL could not be detected.")?
+            }
+            return
+        }
+        if t.clone { clone_url_defines(t, cfg, pairs)? }
+        live_urls(pairs)?
+    }
+}

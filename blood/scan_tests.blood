@@ -1,0 +1,61 @@
+namespace bridge
+
+test "scanner byte ranges" {
+    let v: [u64; 8] = [0,0,0,0,0,0,0,0]
+    v[3] = 4
+    assert v[3] == 4
+    assert scan_word_starts_at("—+12", 3)
+    assert !scan_word_starts_at("é+12", 2)
+    assert scan_hit(.Card, 0, 7).kind == .Card
+}
+
+test "grouped numbers and check digits" {
+    assert scan_prefixed_phone("+49123456789", 0).end == 12
+    assert scan_prefixed_phone("(030) 1234567", 0).kind == .Phone
+    assert scan_iban("DE89 3704 0044 0532 0130 00", 0).kind == .IBAN
+    assert scan_iban("DE89 3704 0044 0532 0130 01", 0).kind == .None
+    assert scan_luhn("4111 1111 1111 1111")
+}
+
+test "public IPs and version exclusions" {
+    assert scan_number("93.184.216.34", 0).kind == .IPv4
+    assert scan_number("version 93.184.216.34", 8).kind == .None
+    assert scan_number("192.168.10.2", 0).kind == .None
+    assert scan_number("8.6.1.0", 0).kind == .None
+    assert scan_ipv6("2606:4700:4700::1111", 4, 0).kind == .IPv6
+    assert scan_ipv6("::ffff:93.184.216.34", 0, 0).kind == .MappedIPv4
+    assert scan_ipv6("::ffff:192.168.1.1", 0, 0).kind == .None
+    assert scan_ipv6("fe80::abcd:100", 4, 0).kind == .None
+    assert scan_ipv6("2001:db8::1", 4, 0).kind == .None
+}
+
+test "encoded address parts" {
+    assert scan_domain("real.test", 0) == 9
+    assert scan_domain("real [dot] test", 0) == 15
+    assert scan_domain("real&amp;test", 0) == 0
+    assert scan_domain("a.abc.xn--p1ai", 0) == 14
+    assert scan_has_at_marker("&#x040;", 0)
+    assert scan_local_start("&lt;anna", 8, 0) == 4
+    assert scan_local_start("%3Canna", 7, 0) == 3
+}
+
+test "normalization keeps identities together and ignores filenames" {
+    let a: [u8] = "j&uuml;rgen%2Btest [at] m\\u00fcller%2Ede"
+    let raw = scan_next(a, 0, 0, false, false)
+    assert raw.kind == .Email
+    assert raw.end == a.len()
+    assert std.slice.eq(scan_address(a).view_of(), std.bytes.of_str("jürgen+test@müller.de"))
+    assert scan_next("logo@2x.png", 0, 0, false, false).kind == .None
+    assert scan_next("jquery@3.6.1.min.js", 0, 0, false, false).kind == .None
+    assert scan_next("anna@real.test.png", 0, 0, true, true).kind == .Email
+}
+
+test "combining marks join a word while punctuation separates it" {
+    assert scan_name_char(0x301)
+    assert scan_name_char(0x20000)
+    assert !scan_name_char(0x2014)
+    assert !scan_name_char('1')
+    assert !scan_word_starts_at("́DE89", 2)
+    assert scan_word_starts_at("—DE89", 3)
+    assert scan_next("́DE89370400440532013000", 0, 0, false, false).kind == .None
+}

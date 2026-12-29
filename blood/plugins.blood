@@ -1,0 +1,129 @@
+namespace bridge
+
+// Normalize plugin basenames before deduplicating. Keep the sorted order
+// stable for WP-CLI, including the two different scopes for deactivation.
+priv fn plugin_slugs(mut slugs: Set<str>, contents: [u8], source: str) fails { HostError } {
+    let start: u64 = 0
+    while start < contents.len() {
+        let end = std.bytes.find_byte(contents, start, contents.len(), '\n')
+        if end - start >= 65536 { fail HostError { message: "bufio.Scanner: token too long" } }
+        // A legacy blocklist may have comments in another encoding. Only
+        // the text before the comment can contribute a WordPress slug.
+        let cutoff = std.bytes.find_byte(contents, start, end, '#')
+        let line = std.text.from_utf8_slice(contents[start..cutoff]) catch {
+            std.Malformed { .. } => fail HostError { message: "invalid plugin entry in $source; use a plugin slug or basename" }
+        }
+        start = end + 1
+        let name = trim_space(line)
+        if name.is_empty() { continue }
+        let invalid = name.starts_with("/") || name.contains("..")
+        for i in 0..name.len() {
+            let b = name.byte(i)
+            if !std.text.is_ascii_alnum(b) && !(b is '.' | '_' | '/' | '-') { invalid = true }
+        }
+        if invalid {
+            fail HostError { message: "invalid plugin entry ${quoted(name)} in $source; use a plugin slug or basename" }
+        }
+        let slug = name[0..(name.find("/") ?? name.len())].clone()
+        if slug.ends_with(".php") { slug = slug[0..slug.len()-4].clone() }
+        if !slug.is_empty() { slugs.insert(slug) }
+    }
+}
+
+priv fn plugin_commands(targets: Vec<str>, statuses: Map<str, str>) -> Vec<Vec<str>> {
+    let calls: Vec<Vec<str>> = []
+    for status in ["active", "active-network", ""] {
+        let args: Vec<str> = ["plugin", if status.is_empty() { "delete" } else { "deactivate" }]
+        for slug in targets {
+            if status.is_empty() || (statuses.get(slug) ?? "") == status { args.push(slug.clone()) }
+        }
+        if args.len() == 2 { continue }
+        if status == "active-network" { args.push("--network") }
+        args.push("--quiet")
+        calls.push(args)
+    }
+    calls
+}
+
+priv fn read_custom_plugins(mut slugs: Set<str>, path: str) needs { std.sys.Fs } fails { HostError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { kind: .Denied, .. } => fail HostError { message: "open $path: permission denied" }
+        std.sys.IoError { kind: .IsDir, .. } => fail HostError { message: "read $path: is a directory" }
+        _ => fail HostError { message: "cannot read $path" }
+    }
+    plugin_slugs(mut slugs, bytes, path)?
+}
+
+priv fn cleanup_plugins(root: str, cfg: Config) -> str needs { Platform, std.sys.Fs } fails { HostError } {
+    let slugs: Set<str> = Set.new()
+    plugin_slugs(mut slugs, property("plugin-list")?, "embedded default plugin list")?
+    let custom = value(cfg, "plugin_remove_file")
+    if !custom.is_empty() {
+        let path = if std.path.is_abs(custom) { custom.clone() } else { std.path.normalize(std.path.join(root, custom)) }
+        read_custom_plugins(mut slugs, path)?
+    }
+    step("list-plugins")?
+    let raw = property("plugins")?
+    let statuses = std.json.decode<Map<str, str>>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid plugin inventory" }
+    }
+    if statuses.len() == 0 { return "No local WordPress plugins found" }
+    let targets: Vec<str> = []
+    for slug in slugs.items_view() {
+        if statuses.contains(slug) { targets.push(slug.clone()) }
+    }
+    if targets.is_empty() { return "No local-only blocked plugins found" }
+    // A wp-env bind mount may be the developer's only copy of a plugin.
+    // Never run either deactivate or delete through such a mount.
+    let mounts = property("mounts")?
+    if !mounts.is_empty() {
+        send("warning", "Skipping blocked-plugin removal: wp-env mounts $mounts over wp-content, and deleting through the container could remove your source files.")?
+        return "Blocked-plugin removal skipped for mounted wp-env sources"
+    }
+    targets.sort()
+    for args in plugin_commands(targets, statuses) {
+        send("wp-plugins", std.json.encode(args))?
+    }
+    let noun = if targets.len() == 1 { "plugin" } else { "plugins" }
+    "Removed ${targets.len()} local-only blocked $noun"
+}
+
+priv fn plugins(root: str, cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    step("plugin-root")?
+    let result = cleanup_plugins(root, cfg) catch {
+        HostError { message } => {
+            send("error", "Cleaning up local-only blocked plugins failed: $message")?
+            fail HostError { message }
+        }
+    }
+    send("success", result)?
+}
+
+test "plugin basenames collapse before removal and reject paths outside the installation" {
+    let blocked: Set<str> = Set.new()
+    plugin_slugs(mut blocked, "theme.php\nfoo/main.php # one\nfoo\n# skip", "list")?
+    assert blocked.len() == 2 && blocked.contains("foo") && blocked.contains("theme")
+    assert (try plugin_slugs(mut blocked, "../outside", "list")).is_err()
+    assert (try plugin_slugs(mut blocked, "/root", "list")).is_err()
+}
+
+test "plugin commands deactivate active sites and network before a single delete" {
+    let statuses: Map<str, str> = Map.new()
+    statuses.insert("a", "active-network")
+    statuses.insert("b", "inactive")
+    statuses.insert("c", "active")
+    let calls = plugin_commands(["a", "b", "c"], statuses)
+    assert calls.len() == 3
+    assert std.text.join(calls[0], " ") == "plugin deactivate c --quiet"
+    assert std.text.join(calls[1], " ") == "plugin deactivate a --network --quiet"
+    assert std.text.join(calls[2], " ") == "plugin delete a b c --quiet"
+}
+
+
+test "plugin comments can use a legacy encoding while slugs remain strict" {
+    let blocked: Set<str> = Set.new()
+    let bytes: Vec<u8> = ['a', '#', 255, '\n', 'b', '\r', '\n']
+    plugin_slugs(mut blocked, bytes, "list")?
+    assert blocked.len() == 2 && blocked.contains("a") && blocked.contains("b")
+}

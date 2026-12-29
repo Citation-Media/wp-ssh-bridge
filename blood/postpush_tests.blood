@@ -1,0 +1,46 @@
+namespace bridge
+
+test "host mappings preserve the scheme without replacing their destination again" {
+    let pairs: Vec<DomainReplacement> = []
+    configured_pairs(mut pairs, SiteURL { value: "site.test:123", host: "site.test" }, SiteURL { value: "site.test.remote", host: "site.test.remote" })
+    assert pairs.len() == 1
+    assert pairs[0].old == "site.test"
+    assert pairs[0].new == "site.test.remote"
+}
+
+test "automatic push pairs retain ports, prioritize paths and deduplicate without reordering ties" {
+    let pairs: Vec<DomainReplacement> = []
+    let local = SiteURL { value: "https://demo.test:8443/path", base: "https://demo.test:8443", host: "demo.test" }
+    let push = SiteURL { value: "https://site.test/path2", base: "https://site.test", host: "site.test" }
+    assert automatic_pairs(mut pairs, local, push)
+    assert automatic_pairs(mut pairs, local, push)
+    pairs.push(DomainReplacement { old: "demo.test:8443", new: "override.test" })
+    pairs.push(DomainReplacement { old: "ignored", new: "ignored" })
+    let ordered = ordered_pairs(pairs)
+    assert ordered.len() == 5
+    assert ordered[0].old == local.value && ordered[0].new == push.value
+    assert ordered[1].old == local.base
+    assert ordered[2].old == "http://demo.test:8443" && ordered[2].new == push.base
+    assert ordered[3].old == "demo.test:8443" && ordered[3].new == push.host
+    assert ordered[4].new == "override.test"
+}
+
+test "raw mappings and missing or invalid automatic URLs are distinct" {
+    let pairs: Vec<DomainReplacement> = []
+    let source = SiteURL { value: "/old" }
+    let target = SiteURL { value: "/new" }
+    configured_pairs(mut pairs, source, target)
+    assert automatic_pairs(mut pairs, SiteURL {}, target)
+    assert !automatic_pairs(mut pairs, source, target)
+    assert pairs.len() == 1 && pairs[0].old == "/old" && pairs[0].new == "/new"
+}
+
+test "verify table prefixes, exact CSV table names and quoted domain literals" {
+    assert valid_push_prefix("wp_2_")
+    for invalid in ["", "abc-", "wp`", "foo bar", "foo.bar"] {
+        assert !valid_push_prefix(invalid)
+    }
+    assert table_listed("wp_users, wp_site\r\nwp_blogs,foo", "wp_site")
+    assert !table_listed("wp_site_2,other_wp_site", "wp_site")
+    assert quote_domain("test\\slash'quote") == "'test\\\\slash\\'quote'"
+}

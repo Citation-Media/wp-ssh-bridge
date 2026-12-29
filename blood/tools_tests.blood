@@ -1,0 +1,89 @@
+namespace bridge
+
+priv fn tar_test_status(code: u8, message: str) -> std.sys.Output {
+    std.sys.Output { status: .Code { code }, stdout: "", stderr: message.clone() }
+}
+
+test "tar producer warnings only count as success with a complete extract" {
+    let ok = tar_test_status(0, "")
+    let warning = tar_test_status(1, "file changed as we read it")
+    let failed = tar_test_status(2, "unexpected   end\nof file")
+    for pull in [true, false] {
+        tar_result(pull, ok, ok)?
+        tar_result(pull, warning, ok)?
+        assert (try tar_result(pull, failed, ok)).is_err()
+        assert (try tar_result(pull, ok, warning)).is_err()
+    }
+    let error = try { tar_result(true, failed, failed)?; "" } catch { HostError { message } => message }
+    assert error == "local extract: exit status 2: unexpected end of file (remote tar: exit status 2: unexpected end of file)"
+    let broken = std.sys.Output { status: .Signal { number: 13 }, stdout: "", stderr: "" }
+    let push = try { tar_result(false, broken, failed)?; "" } catch { HostError { message } => message }
+    assert push == "remote extract: exit status 2: unexpected end of file"
+}
+
+@timeout(ms: 10000)
+test "an early tar extractor failure stops the producer and keeps the diagnostic" {
+    provide { std.sys.Host } {
+        let message = try {
+            pipe_tools("", ["yes", "fixture"], ["/bin/sh", "-c", "echo 'full device' >&2; exit 8"])?
+            ""
+        } catch { HostError { message } => message }
+        assert message == "remote extract: exit status 8: full device"
+    }
+}
+
+test "gzip staging accepts concatenated members and rejects trailing data or a cut trailer" {
+    provide { std.sys.Host, NativeIO } {
+        let dir = std.r#test.TempDir.new()?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let path = dir.join("dump.sql.gz")?
+        let writer = gzip_open(path, true)?
+        gzip_write(writer, "first")?
+        gzip_close(writer)?
+        let append = NativeIO.zopen(path, 2)
+        assert append != 0
+        gzip_write(append, "second")?
+        gzip_close(append)?
+        let reader = gzip_open(path, false)?
+        let bytes = Vec.filled<u8>(11, 0)
+        let n = gzip_read(reader, mut bytes.view_of_mut())?
+        assert n == 11 && std.bytes.eq(bytes, "firstsecond")
+        assert gzip_read(reader, mut bytes.view_of_mut())? == 0
+        gzip_close(reader)?
+        let data = std.sys.Fs.read(path)?
+        let broken = data.clone()
+        broken.push('x')
+        for bad in [broken, std.slice.to_vec(data[0..data.len()-1])] {
+            std.sys.Fs.write(path, bad)?
+            let input = gzip_open(path, false)?
+            let out = Vec.filled<u8>(32, 0)
+            let invalid = (try gzip_read(input, mut out.view_of_mut())).is_err()
+            gzip_release(input)
+            assert invalid
+        }
+    }
+}
+
+test "staging rejects the loss of an entire gzip member before import" {
+    provide { std.sys.Host, NativeIO } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("db.sql.gz")?
+        let writer = gzip_open(path, true)?
+        gzip_write(writer, "first")?
+        gzip_close(writer)?
+        let d = StageDump {}
+        assert (try stage_unpack(mut d, dir.path(), 11)).is_err()
+        let append = NativeIO.zopen(path, 2)
+        assert append != 0
+        gzip_write(append, "second")?
+        gzip_close(append)?
+        let complete = StageDump {}
+        let sql = stage_unpack(mut complete, dir.path(), 11)?
+        assert std.bytes.eq(std.sys.Fs.read(sql)?, "firstsecond")
+    }
+}
+
+test "diagnostics keep line breaks but escape terminal and bidi controls" {
+    assert diagnostic("ok\n\x1b[2Jhost\r\u{202e}") == "ok\n\\x1b[2Jhost\\r\\u{202e}"
+}

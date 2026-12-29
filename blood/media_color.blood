@@ -1,0 +1,79 @@
+namespace bridge
+
+@derive(Copy, Eq)
+priv struct MediaColor {
+    r: u8 = 148
+    g: u8 = 158
+    b: u8 = 172
+    a: u8 = 255
+}
+
+priv fn media_channel(n: f64) -> u8 {
+    std.f64.round(std.f64.max(0.0, std.f64.min(255.0, n))).to_u64().to_u8()
+}
+
+priv fn media_mix(a: MediaColor, b: MediaColor, fraction: f64) -> MediaColor {
+    MediaColor {
+        r: media_channel(a.r.to_f64() + (b.r.to_f64()-a.r.to_f64()) * fraction),
+        g: media_channel(a.g.to_f64() + (b.g.to_f64()-a.g.to_f64()) * fraction),
+        b: media_channel(a.b.to_f64() + (b.b.to_f64()-a.b.to_f64()) * fraction)
+    }
+}
+
+priv fn media_hsl(offset: f64, h: f64, s: f64, l: f64) -> u8 {
+    let pos = std.f64.rem_euclid(offset + h / 30.0, 12.0)
+    let amplitude = s * std.f64.min(l, 1.0 - l)
+    let shape = std.f64.max(-1.0, std.f64.min(std.f64.min(pos - 3.0, 9.0 - pos), 1.0))
+    media_channel(255.0 * (l - amplitude * shape))
+}
+
+priv fn media_hex(digits: view str) -> Option<MediaColor> {
+    let short = digits.len() is 3 | 4
+    if !short && digits.len() != 6 && digits.len() != 8 { return .None }
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < digits.len() {
+        let .Some(hi) = std.enc.hex_nibble(digits.byte(i)) else { return .None }
+        if !short { i += 1 }
+        let .Some(lo) = std.enc.hex_nibble(digits.byte(i)) else { return .None }
+        bytes.push(hi * 16 + lo)
+        i += 1
+    }
+    .Some(MediaColor { r: bytes[0], g: bytes[1], b: bytes[2] })
+}
+
+// Match the absolute colors from common WordPress theme settings. Alpha
+// is deliberately ignored. CSS variables fall through to the next color.
+priv fn media_color(value: str) -> Option<MediaColor> {
+    let s = std.text.ascii_lower_str(std.text.trim(value))
+    if s.starts_with("#") { return media_hex(s[1..s.len()]) }
+    if !s.ends_with(")") { return media_hex(s) }
+    let hsl = s.starts_with("hsl")
+    if !hsl && !s.starts_with("rgb") { return .None }
+    let i: u64 = if s.byte(3) == 'a' { 4 } else { 3 }
+    if i >= s.len() || s.byte(i) != '(' { return .None }
+    i += 1
+    let channels: Vec<f64> = []
+    for index in 0..3 {
+        let separator = i
+        while i < s.len() && (std.text.is_ascii_space(s.byte(i)) || (index > 0 && s.byte(i) == ',')) { i += 1 }
+        if index > 0 && i == separator { return .None }
+        let start = i
+        while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+        let n = std.num.parse_f64_bytes(s[start..i]) ?? -1.0
+        if n < 0.0 || !std.f64.is_finite(n) { return .None }
+        channels.push(n)
+        if index == 0 && s[i..s.len()].starts_with("deg") { i += 3 }
+        if index > 0 && i < s.len() && s.byte(i) == '%' { i += 1 }
+    }
+    while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 }
+    if i >= s.len() || (i != s.len()-1 && s.byte(i) != '/' && s.byte(i) != ',') { return .None }
+    if hsl {
+        let hue = channels[0]
+        let saturation = std.f64.min(channels[1], 100.0) / 100.0
+        let lightness = std.f64.min(channels[2], 100.0) / 100.0
+        return .Some(MediaColor { r: media_hsl(0.0, hue, saturation, lightness),
+            g: media_hsl(8.0, hue, saturation, lightness), b: media_hsl(4.0, hue, saturation, lightness) })
+    }
+    .Some(MediaColor { r: media_channel(channels[0]), g: media_channel(channels[1]), b: media_channel(channels[2]) })
+}

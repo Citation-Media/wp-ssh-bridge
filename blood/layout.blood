@@ -1,0 +1,253 @@
+namespace bridge
+
+priv const NO_COLUMN: u64 = std.u64.MAX
+priv struct ColumnOp { index: u64, strategy: str, literal: Vec<u8> = [] }
+priv struct Condition { index: u64, values: Vec<str>, ops: Vec<ColumnOp> = [] }
+priv struct Link { name: str, index: u64, store: bool, condition: Option<Condition> = .None }
+priv struct PersonColumns { scope: str, first: u64 = NO_COLUMN, last: u64 = NO_COLUMN }
+@derive(Copy)
+priv struct Automatic { index: u64, kind: PIIClass }
+
+// Resolve column positions once per INSERT header. The spelt-out column
+// list in a complete INSERT can differ from the CREATE definition.
+priv struct RowLayout {
+    name: str
+    site: str = ""
+    rule_name: str
+    columns: Vec<SqlColumn>
+    ruled: bool = false
+    drop: bool = false
+    passthrough: bool = false
+    scan_only: bool = false
+    index: Map<str,u64> = Map.new()
+    protected: Set<str> = Set.new()
+    exempt: Set<u64> = Set.new()
+    strings: Vec<u64> = []
+    ops: Vec<ColumnOp> = []
+    conditions: Vec<Condition> = []
+    links: Vec<Link> = []
+    user: u64 = NO_COLUMN
+    email: u64 = NO_COLUMN
+    link: u64 = NO_COLUMN
+    link_map: str = ""
+    row: u64 = 0
+    register: bool = false
+    id: u64 = NO_COLUMN
+    address: u64 = NO_COLUMN
+    login: u64 = NO_COLUMN
+    meta: Option<MetaRule> = .None
+    key: u64 = NO_COLUMN
+    value: u64 = NO_COLUMN
+    object: u64 = NO_COLUMN
+    first: u64 = NO_COLUMN
+    last: u64 = NO_COLUMN
+    full: Vec<u64> = []
+    skip_name: Option<Condition> = .None
+    phrases: Vec<u64> = []
+    automatic: Vec<Automatic> = []
+    auto_email: u64 = NO_COLUMN
+    auto_names: Vec<PersonColumns> = []
+    auto_full: Vec<u64> = []
+}
+
+priv fn name_scope(name: str) -> str {
+    let scope: Vec<str> = []
+    for token in move key_tokens(name) {
+        if token is "first" | "last" | "name" | "given" | "family" { continue }
+        if !(pii_key_class(token) is .FirstName | .LastName) { scope.push(token) }
+    }
+    std.text.join(scope, "_")
+}
+
+priv fn email_column(lower: str) -> bool {
+    let tokens = key_tokens(lower)
+    if tokens.is_empty() { return false }
+    let last = tokens[tokens.len()-1]
+    if pii_key_tail(last) || last is "template" | "sent" | "subject" | "body" | "content" { return false }
+    lower.contains("email") || last == "mail" ||
+        (last == "address" && tokens.len() > 1 && tokens[tokens.len()-2] == "mail")
+}
+
+priv fn column_index(l: RowLayout, name: str) -> u64 {
+    if name.is_empty() { NO_COLUMN } else { l.index.get(name) ?? NO_COLUMN }
+}
+
+priv fn first_column(l: RowLayout, names: Vec<str>) -> u64 {
+    for name in names {
+        let i = column_index(l, name)
+        if i != NO_COLUMN { return i }
+    }
+    NO_COLUMN
+}
+
+priv fn bind_ops(l: RowLayout, ops: Map<str,str>, mut claimed: Set<u64>) -> Vec<ColumnOp> {
+    let out: Vec<ColumnOp> = []
+    let keys = ops.keys_view().to_vec()
+    keys.sort()
+    for key in keys {
+        let .Some(i) = l.index.lookup(key) else { continue }
+        claimed.insert(i)
+        let op = ColumnOp { index: i, strategy: ops.get(key) ?? "" }
+        // Quote invariant replacements once per column layout. Unique
+        // fields can require per-value tokens instead of the usual text.
+        if !l.columns[i].unique {
+            if fixed_replacement(op.strategy) is .Some(value) {
+                let cell = SqlCell { raw: b"", max_length: l.columns[i].max_length }
+                cell.set(value)
+                op.literal = move cell.literal
+            }
+        }
+        out.push(move op)
+    }
+    out
+}
+
+priv fn bind_condition(l: RowLayout, c: RuleCondition) -> Condition {
+    Condition { index: column_index(l, c.column), values: c.values.clone() }
+}
+
+priv fn bind_rule(mut l: RowLayout, rule: TableRule, mut claimed: Set<u64>) fails { HostError } {
+    l.ruled = true
+    l.rule_name = rule.name.clone()
+    l.drop = rule.drop
+    l.ops = bind_ops(l, rule.columns, mut claimed)
+    for op in l.ops {
+        match op.strategy {
+            "first_name" => l.first = op.index
+            "last_name" => l.last = op.index
+            "full_name" => l.full.push(op.index)
+            _ => {}
+        }
+    }
+    if rule.name_skip is .Some(skip) { l.skip_name = .Some(bind_condition(l, skip)) }
+    for name in rule.phrases {
+        if l.index.lookup(name) is .Some(i) { l.phrases.push(i) }
+    }
+    for c in rule.conditions {
+        let condition = bind_condition(l, c)
+        condition.ops = bind_ops(l, c.columns, mut claimed)
+        l.conditions.push(condition)
+    }
+    for c in rule.collect {
+        let id = column_index(l, c.id_column)
+        if id == NO_COLUMN {
+            fail HostError { message: "${l.name} has no column ${c.id_column}, which later tables look people up by" }
+        }
+        let link = Link { name: "${l.site}|${c.map_name}", index: id, store: c.store_identity }
+        if c.where is .Some(cond) { link.condition = .Some(bind_condition(l, cond)) }
+        l.links.push(link)
+    }
+    if rule.identity is .Some(person) {
+        l.user = column_index(l, person.user_column)
+        l.email = column_index(l, person.email_column)
+        l.link = column_index(l, person.link_column)
+        if !person.link_map.is_empty() { l.link_map = "${l.site}|${person.link_map}" }
+        if !person.row_column.is_empty() { l.row = l.index.get(person.row_column) ?? 0 }
+    }
+    if rule.register_users {
+        l.register = true
+        l.id = column_index(l, "ID")
+        l.address = column_index(l, "user_email")
+        l.login = column_index(l, "user_login")
+        if l.id == NO_COLUMN || l.address == NO_COLUMN || l.login == NO_COLUMN {
+            fail HostError { message: "${l.name} lacks the columns ID, user_email, or user_login" }
+        }
+    }
+    if rule.meta is .Some(m) {
+        l.key = column_index(l, m.key_column)
+        l.value = column_index(l, m.value_column)
+        l.object = column_index(l, m.object_column)
+        if l.key == NO_COLUMN || l.value == NO_COLUMN {
+            fail HostError { message: "${l.name} lacks the columns ${m.key_column} or ${m.value_column}" }
+        }
+        claimed.insert(l.key)
+        claimed.insert(l.value)
+        l.exempt.insert(l.key)
+        l.meta = .Some(m.clone())
+    }
+}
+
+priv fn auto_pair(mut pairs: Vec<PersonColumns>, scope: str, index: u64, first: bool) {
+    let pos = for i in 0..pairs.len() {
+        if pairs[i].scope == scope { break i }
+    } else { pairs.len() }
+    if pos == pairs.len() { pairs.push(PersonColumns { scope: scope.clone() }) }
+    if first { pairs[pos].first = index } else { pairs[pos].last = index }
+}
+
+priv fn bind_auto(mut l: RowLayout, mut claimed: Set<u64>) {
+    for i in 0..l.columns.len() {
+        let c = l.columns[i]
+        if claimed.contains(i) || c.kind == .Other { continue }
+        let lower = std.text.lower(c.name)
+        if email_column(lower) {
+            if l.auto_email == NO_COLUMN { l.auto_email = i }
+            continue
+        }
+        if l.exempt.contains(i) { continue }
+        let kind = classify_key(c.name)
+        if kind is .None | .Version { continue }
+        if c.kind == .Date && kind != .Birthdate { continue }
+        if c.kind == .Number && (lower.ends_with("_id") ||
+            !(kind is .Phone | .Postcode | .Birthdate | .IP | .Identifier)) { continue }
+        claimed.insert(i)
+        l.automatic.push(Automatic { index: i, kind })
+        if kind is .FirstName | .LastName { auto_pair(mut l.auto_names, name_scope(c.name), i, kind == .FirstName) }
+        if kind == .FullName { l.auto_full.push(i) }
+    }
+    if l.auto_email != NO_COLUMN {
+        for i in l.strings {
+            if claimed.contains(i) || l.exempt.contains(i) { continue }
+            if std.text.lower(l.columns[i].name) is "name" | "author" | "customer" | "contact" | "sender" | "recipient" | "subscriber" | "person" | "member" | "owner" {
+                l.automatic.push(Automatic { index: i, kind: .FullName })
+                l.auto_full.push(i)
+            }
+        }
+    }
+    if l.ruled { return }
+    let key = first_column(l, ["meta_key", "field_key", "field_name", "attribute", "key", "name"])
+    let val = first_column(l, ["meta_value", "field_value", "value"])
+    if key == NO_COLUMN || val == NO_COLUMN { return }
+    l.key = key
+    l.value = val
+    l.exempt.insert(key)
+    l.object = first_column(l, ["entry_id", "submission_id", "lead_id", "form_entry_id", "object_id", "parent_id", "post_id", "user_id", "customer_id", "order_id"])
+}
+
+priv fn relative_table(name: str, prefix: str) -> (str, str) {
+    if !name.starts_with(prefix) { return ("", "") }
+    let n = prefix.len()
+    let i = n
+    while i < name.len() && scan_digit(name.byte(i)) { i += 1 }
+    if i > n && i+1 < name.len() && name.byte(i) == '_' {
+        return (name[n..i].clone(), name[i+1..name.len()].clone())
+    }
+    ("", name[n..name.len()].clone())
+}
+
+priv fn build_layout(f: FilterState, name: str, columns: Vec<SqlColumn>) -> RowLayout fails { HostError } {
+    let (site, relative) = relative_table(name, f.prefix)
+    let l = RowLayout {
+        name: name.clone(), rule_name: name.clone(), columns: columns.clone()
+        protected: f.spec.protected.get_view(relative).cloned() ?? Set.new()
+    }
+    for i in 0..columns.len() {
+        let col = columns[i]
+        l.index.insert(col.name.clone(), i)
+        if col.kind == .String { l.strings.push(i) }
+        if l.protected.contains(col.name) { l.exempt.insert(i) }
+    }
+    let claimed: Set<u64> = Set.new()
+    if f.spec.tables.get_view(relative) is .Some(rule) {
+        if site.is_empty() || !rule.global {
+            l.site = site
+            bind_rule(mut l, rule, mut claimed)?
+        }
+    }
+    bind_auto(mut l, mut claimed)
+    // No registration, learned row names, linked identities or key/value
+    // overrides can change how a column is scanned within this INSERT.
+    l.scan_only = !l.ruled && l.automatic.is_empty() && l.key == NO_COLUMN
+    l.passthrough = l.scan_only && l.strings.is_empty()
+    l
+}

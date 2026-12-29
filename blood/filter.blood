@@ -1,0 +1,13 @@
+namespace bridge
+
+@inline
+priv fn sql_escape(c: u8) -> u8 {
+    match c {
+        0 => '0',
+        '\n' => 'n',
+        '\r' => 'r',
+        26 => 'Z',
+        '\\' | '\'' | '"' => c,
+        _ => 0
+    }
+}

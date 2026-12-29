@@ -1,0 +1,168 @@
+namespace bridge
+
+priv struct SqlStream {
+    started: bool = false
+    finished: u64 = 0
+    users_seen: bool = false
+    routine: bool = false
+    creating: bool = false
+    schema: SqlSchema = SqlSchema {}
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+// One reader belongs to one export. Callers may flush the destination
+// between feeds: only complete statements are ever appended to it.
+pub struct StatementReader {
+    prefix: str
+    dumps: u64 = 1
+    stream: SqlStream = SqlStream {}
+    partial: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn sql_dump_start(line: [u8]) -> bool {
+    std.bytes.starts_with(line, b"--") || std.bytes.starts_with(line, b"/*") ||
+        std.bytes.starts_with(line, b"#") || std.bytes.starts_with(line, b"SET ") ||
+        std.bytes.starts_with(line, b"USE ") || std.bytes.starts_with(line, b"DROP ") ||
+        std.bytes.starts_with(line, b"CREATE ") || std.bytes.starts_with(line, b"LOCK ") ||
+        std.bytes.starts_with(line, b"INSERT ")
+}
+
+priv fn sql_token(line: [u8], keyword: str) -> bool {
+    let n = keyword.len()
+    line.len() >= n && scan_equal_fold(line[0..n], keyword) &&
+        (line.len() == n || (!scan_alnum(line[n]) && line[n] != '_'))
+}
+
+priv fn sql_clear(mut buf: std.bytes.Bytes) {
+    if buf.len() > 4194304 { buf = std.bytes.Bytes.new() }
+    else { buf.clear() }
+}
+
+priv fn sql_continue(mut stream: SqlStream, line: [u8], mut f: FilterState,
+    mut dst: std.bytes.Bytes) needs { std.tasks.Tasks } fails { HostError } {
+    let end = line.len()
+    while end > 0 && (line[end - 1] is '\r' | '\n') { end -= 1 }
+    let complete = end > 0 && line[end - 1] == ';'
+    if complete && stream.pending.is_empty() {
+        sql_dispatch(line[0..end], mut stream.schema, mut f, mut dst)?
+        return
+    }
+    stream.pending.push_bytes(line[0..end])
+    if complete {
+        sql_dispatch(stream.pending.view_of(), mut stream.schema, mut f, mut dst)?
+        sql_clear(mut stream.pending)
+    }
+}
+
+priv fn sql_raw(line: [u8], schema: SqlSchema, mut f: FilterState, mut dst: std.bytes.Bytes) {
+    // The trigger body or schema line can contain addresses but never
+    // receives the generic numeric, name or structured-value rules.
+    for c in line {
+        if c is '@' | '%' | '&' | '\\' | '(' | '[' {
+            let opts = ScanOptions { emails_only: true }
+            if redact_text(line, f.ids, f.names, f.keep, opts, mut f.stats) is .Some(value) {
+                dst.push_bytes(value)
+                if !schema.name.is_empty() {
+                    add_counts(mut f, schema.name, schema.columns, 0, 0)
+                } else { f.stats = ScanStats {} }
+                return
+            }
+            break
+        }
+    }
+    dst.push_bytes(line)
+}
+
+priv fn sql_line(mut stream: SqlStream, prefix: str, dumps: u64, line: [u8],
+    mut f: FilterState, mut dst: std.bytes.Bytes) needs { std.tasks.Tasks } fails { HostError } {
+    if line.is_empty() || stream.finished >= dumps { return }
+    if !stream.started {
+        // WP-CLI notices before each dump are outside the SQL stream.
+        if !sql_dump_start(line) { return }
+        stream.started = true
+    }
+    if !stream.pending.is_empty() {
+        sql_continue(mut stream, line, mut f, mut dst)?
+        return
+    }
+    if std.bytes.starts_with(line, b"DELIMITER ") {
+        stream.routine = !std.bytes.starts_with(line, b"DELIMITER ;") || std.bytes.starts_with(line, b"DELIMITER ;;")
+        dst.push_bytes(line)
+        return
+    }
+    if stream.routine {
+        sql_raw(line, stream.schema, mut f, mut dst)
+        return
+    }
+    if std.bytes.starts_with(line, b"-- Dump completed") {
+        stream.finished += 1
+        stream.started = false
+        dst.push_bytes(line)
+        return
+    }
+    if std.bytes.starts_with(line, b"INSERT INTO ") {
+        sql_continue(mut stream, line, mut f, mut dst)?
+        return
+    }
+    // Never print the offending line: the values can contain personal data.
+    if sql_token(line, "insert") || sql_token(line, "replace") {
+        let form = if sql_token(line, "insert") { "INSERT" } else { "REPLACE" }
+        fail HostError { message: "the export uses a statement form the filter does not understand: $form" }
+    }
+    if std.bytes.starts_with(line, b"CREATE TABLE ") {
+        let name = sql_create_table(line)
+        if !name.is_empty() {
+            f.names.publish()
+            if name == "${prefix}users" { stream.users_seen = true }
+            else if !stream.users_seen {
+                fail HostError { message: "the export must start with ${prefix}users, but it starts with $name" }
+            }
+            stream.schema = SqlSchema { name }
+            stream.creating = true
+        }
+    } else if stream.creating {
+        if line[0] == ')' { stream.creating = false }
+        else { sql_track_column(line, mut stream.schema.columns) }
+    }
+    sql_raw(line, stream.schema, mut f, mut dst)
+}
+
+pub fn StatementReader.feed(mut r: StatementReader, mut f: FilterState, chunk: [u8],
+    mut dst: std.bytes.Bytes) needs { std.tasks.Tasks } fails { HostError } {
+    let dumps: u64 = if r.dumps == 0 { 1 } else { r.dumps }
+    let start: u64 = 0
+    while start < chunk.len() && r.stream.finished < dumps {
+        let end = std.bytes.find_byte(chunk, start, chunk.len(), '\n')
+        if end == chunk.len() {
+            r.partial.push_bytes(chunk[start..end])
+            return
+        }
+        let line = chunk[start..end + 1]
+        if r.partial.is_empty() {
+            sql_line(mut r.stream, r.prefix, dumps, line, mut f, mut dst)?
+        } else {
+            r.partial.push_bytes(line)
+            sql_line(mut r.stream, r.prefix, dumps, r.partial.view_of(), mut f, mut dst)?
+            sql_clear(mut r.partial)
+        }
+        start = end + 1
+    }
+}
+
+pub fn StatementReader.finish(mut r: StatementReader, mut f: FilterState,
+    mut dst: std.bytes.Bytes) needs { std.tasks.Tasks } fails { HostError } {
+    let dumps: u64 = if r.dumps == 0 { 1 } else { r.dumps }
+    if !r.partial.is_empty() {
+        sql_line(mut r.stream, r.prefix, dumps, r.partial.view_of(), mut f, mut dst)?
+        sql_clear(mut r.partial)
+    }
+    if !r.stream.pending.is_empty() {
+        fail HostError { message: "the database export ends inside an INSERT statement" }
+    }
+    if !r.stream.users_seen {
+        fail HostError { message: "the export does not contain the ${r.prefix}users table" }
+    }
+    if r.stream.finished < dumps {
+        fail HostError { message: "the database export has no closing \"-- Dump completed\" line, so it may be incomplete; remove skip-comments or compact from the client configuration if it is set" }
+    }
+}

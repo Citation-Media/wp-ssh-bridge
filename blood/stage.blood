@@ -1,0 +1,70 @@
+namespace bridge
+
+priv fn stage_url_source(s: Session) -> str needs { std.sys.Fs, std.sys.Env, NativeIO } {
+    if value(s.cfg, "skip_search_replace") == "true" || !stage_has_config(s) { return "" }
+    let prefix = stage_source_prefix(s) ?? ""
+    if prefix.is_empty() { return "" }
+    let source = stage_probe(std.path.join(download_dir(s), "db.sql.gz"), prefix) ?? ""
+    if source.is_empty() { return "" }
+    std.json.encode(DumpSource { prefix, source })
+}
+
+priv fn stage_url_state(s: Session) -> str needs { std.sys.Fs, std.sys.Env } {
+    if s.stage.edits is .Some(edits) { return std.json.encode(edits) }
+    if value(s.cfg, "skip_search_replace") != "true" && stage_has_config(s) { return "live" }
+    ""
+}
+
+// If rewriting failed, the first private file has already been removed.
+// Never reuse its table inventory or partial list of unique columns.
+priv fn stage_prepare(mut s: Session, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO, std.sys.Random } fails { HostError } {
+    let dir = download_dir(s)
+    let tables: Vec<str> = []
+    s.stage.edits = .None
+    if !data.is_empty() {
+        let plan = std.json.decode<DumpPlan>(data) catch {
+            std.json.Bad { .. } => fail HostError { message: "invalid database URL rewrite" }
+        }
+        if !valid_push_prefix(plan.prefix) { fail HostError { message: "invalid database URL rewrite" } }
+        if !plan.pairs.is_empty() {
+            let d = StageDump { prefix: plan.prefix.clone(), matcher: stage_matcher(plan.pairs) }
+            s.stage.path = stage_unpack(mut d, dir, s.dump.sql_bytes) catch {
+                HostError { message } => {
+                    ui("error", "Replacing WordPress URLs in the database export failed: $message")
+                    ui("warning", "Replacing URLs with WP-CLI after the import instead: $message")
+                    ""
+                }
+            }
+            if !s.stage.path.is_empty() {
+                ui("success", "WordPress URLs replaced in the database export")
+                tables = move d.tables
+                s.stage.edits = .Some(DumpEdits { pairs: move plan.pairs, leftovers: move d.leftovers })
+            }
+        }
+    }
+    if s.stage.path.is_empty() {
+        let d = StageDump {}
+        s.stage.path = stage_unpack(mut d, dir, s.dump.sql_bytes)?
+        tables = move d.tables
+    }
+    s.output = std.json.encode(stage_inventory(s, move tables)?)
+}
+
+priv fn stage_step(mut s: Session, key: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO, std.sys.Random } fails { HostError } {
+    match key {
+        "read-target" => s.stage.previous = stage_target(s)
+        "read-prefix" => {
+            if !whole_database(value(s.cfg, "db_reset"), s.t.runtime.mode) {
+                s.stage.previous.prefix = stage_local_prefix(s)
+            }
+        }
+        "check-prefix" => stage_check_prefix(s)?
+        "url-state" => s.output = stage_url_state(s)
+        "url-source" => s.output = stage_url_source(s)
+        "stage" => stage_prepare(mut s, data)?
+        "import" => stage_import(mut s, data)?
+        _ => fail HostError { message: "unknown database stage" }
+    }
+}

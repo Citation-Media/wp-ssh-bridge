@@ -1,0 +1,96 @@
+namespace bridge
+
+// Keep validation and filtering in agreement on every address spelling,
+// including encoded separators and [at] or (at) forms.
+pub fn adapter_holds_address(raw: str) -> bool {
+    if raw.contains("@") { return true }
+    for item in raw.split(",") {
+        let text = trim_space(item)
+        if scan_next(std.bytes.of_str(text), 0, 0, true, false).kind == .Email { return true }
+    }
+    false
+}
+
+priv fn blocked_adapter_fields(spec: PseudonymizeSpec) -> str {
+    let names = ""
+    for table in spec.tables.keys() {
+        let rule = spec.tables.get(table) ?? continue
+        if rule.drop { names.push("$table\n") }
+        for column in rule.columns.keys() { names.push("$table.$column\n") }
+        if rule.meta is .Some(meta) {
+            for key in meta.keys.keys() { names.push("$table.$key\n") }
+        }
+    }
+    names
+}
+
+pub fn adapter_fields() -> str { blocked_adapter_fields(builtin_spec()) }
+
+// Project rules may add or replace strategies, but never undo a drop.
+// Only a supplied user column or the first email strategy in this rule
+// replaces the adapter's way of identifying the row.
+priv fn merge_project_rule(mut spec: PseudonymizeSpec, project: PseudonymizeRule) {
+    let table = spec.tables.remove(project.table) ?? TableRule { name: project.table.clone() }
+    if project.drop {
+        table.drop = true
+    } else {
+        let identity = IdentityRule { user_column: project.user_column.clone() }
+        for raw in project.columns.split(",") {
+            let pair = trim_space(raw)
+            let eq = pair.find("=") ?? continue
+            let column = pair[0..eq]
+            let strategy = pair[eq + 1..pair.len()]
+            if strategy == "email" && identity.email_column.is_empty() { identity.email_column = column.clone() }
+            table.columns.insert(column.clone(), strategy.clone())
+        }
+        if !identity.user_column.is_empty() || !identity.email_column.is_empty() {
+            table.identity = .Some(move identity)
+        }
+    }
+    spec.tables.insert(project.table.clone(), move table)
+}
+
+// A field on a known key/value table names a key unless it is one of
+// the three columns describing the relationship itself.
+priv fn keep_field(mut spec: PseudonymizeSpec, table: str, field: str) {
+    let rule = spec.tables.remove(table) ?? {
+        protect_columns(mut spec, table, [field.clone()])
+        return
+    }
+    let is_key = false
+    if rule.meta is .Some(meta) {
+        if field != meta.key_column && field != meta.value_column && field != meta.object_column {
+            let updated = meta.clone()
+            updated.protect_keys.push(field.clone())
+            rule.meta = .Some(move updated)
+            is_key = true
+        }
+    }
+    spec.tables.insert(table.clone(), move rule)
+    if !is_key { protect_columns(mut spec, table, [field.clone()]) }
+}
+
+pub fn build_pseudonymize_spec(cfg: Config) -> PseudonymizeSpec fails { ConfigError } {
+    let spec = builtin_spec()
+    let fields = value(cfg, "pseudonymize_keep_fields")
+    let texts = value(cfg, "pseudonymize_keep_text")
+    let blocked = if fields.is_empty() { "" } else { blocked_adapter_fields(spec) }
+    validate_privacy_settings(cfg, adapter_holds_address(texts), blocked)?
+    let domain = value(cfg, "pseudonymize_email_domain")
+    if !domain.is_empty() { spec.email_domain = move domain }
+    for item in value(cfg, "pseudonymize_keep_user_ids").split(",") {
+        let id = trim_space(item)
+        if !id.is_empty() { spec.keep_user_ids.push((std.num.parse_i64(id) ?? 0).to_u64()) }
+    }
+    for item in texts.split(",") {
+        let text = trim_space(item)
+        if !text.is_empty() { spec.keep_text.push(move text) }
+    }
+    for rule in cfg.rules { merge_project_rule(mut spec, rule) }
+    for item in fields.split(",") {
+        let field = trim_space(item)
+        let dot = field.find(".") ?? continue
+        keep_field(mut spec, field[0..dot].clone(), field[dot + 1..field.len()].clone())
+    }
+    spec
+}

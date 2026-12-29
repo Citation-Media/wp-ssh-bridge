@@ -1,0 +1,95 @@
+namespace bridge
+
+test "DDEV installation writes portable provider and hook and merges local hostnames" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/work/.ddev")?
+        let config = "/work/.ddev/config.yaml"
+        std.sys.write_text(config, "type: wordpress\nadditional_hostnames: [existing]\n")?
+        let cfg = default_config()
+        cfg.values.insert("provider", "live")
+        add_domain(mut cfg, "example.com", "https://Site.ddev.site:8080/a", "both")?
+        add_domain(mut cfg, "shop.example.com", "shop.ddev.site", "pull")?
+        add_domain(mut cfg, "blog.ddev.site", "blog.example.com", "push")?
+        install_project("/work", true, cfg, "/work/My Tools/bridge", "plugins")?
+        assert std.sys.Fs.read_text("/work/.ddev/providers/live.yaml")? == provider_yaml("live", "./My Tools/bridge")
+        assert std.sys.Fs.read_text("/work/.ddev/config.wp-ssh.yaml")? == hook_yaml("./My Tools/bridge")
+        assert !std.sys.Fs.exists("/work/.ddev/wp-ssh-plugins.txt")?
+        assert std.sys.Fs.read_text(config)? == "type: wordpress\nadditional_hostnames:\n  - blog\n  - existing\n  - shop\n  - site"
+    }
+}
+
+test "standalone creates custom plugin list once, with no DDEV files" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cfg = default_config()
+        cfg.values.insert("plugin_remove_file", "tools/blocked.txt")
+        install_project("/work", false, cfg, "", "original")?
+        install_project("/work", false, cfg, "", "new defaults")?
+        assert std.sys.Fs.read_text("/work/tools/blocked.txt")? == "original"
+        assert !std.sys.Fs.exists("/work/.ddev")?
+    }
+}
+
+test "relative providers preserve project paths and global installs use PATH" {
+    assert portable_binary("/project", "/project/bin/../.ddev/bin/bridge") == "./.ddev/bin/bridge"
+    assert portable_binary("/project", "tools/wp-ssh-bridge") == "tools/wp-ssh-bridge"
+    assert portable_binary("/project", "/usr/local/bin/wp-ssh-bridge") == "wp-ssh-bridge"
+    assert portable_binary("/project", "/projects/custom") == "/projects/custom"
+    assert portable_binary("/project", "") == "wp-ssh-bridge"
+}
+
+test "DDEV settings override default TLD and preserve unrelated config" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let path = "/project/.ddev/config.yaml"
+        write_project_file(path, "project_tld: 'test'\n# extra routes\nadditional_hostnames:\n  - 'blog'\n  - \"admin\"\ndocroot: public\n")?
+        let cfg = default_config()
+        add_domain(mut cfg, "old", "Shop.test", "both")?
+        add_domain(mut cfg, "old", "blog.test:8443", "pull")?
+        add_domain(mut cfg, "old", "/some/url/path", "pull")?
+        install_project("/project", true, cfg, "tools/bin", "")?
+        assert std.sys.Fs.read_text(path)? == "project_tld: 'test'\n# extra routes\nadditional_hostnames:\n  - admin\n  - blog\n  - shop\ndocroot: public\n"
+        std.sys.Env.Test.set("DDEV_TLD", ".ddev.example.")
+        let next = default_config()
+        add_domain(mut next, "other", "news.ddev.example", "both")?
+        install_project("/project", true, next, "", "")?
+        assert std.sys.Fs.read_text(path)? == "project_tld: 'test'\n# extra routes\nadditional_hostnames:\n  - admin\n  - blog\n  - news\n  - shop\ndocroot: public\n"
+    }
+}
+
+test "DDEV installation rejects unsafe provider names and malformed hostnames" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cfg = default_config()
+        cfg.values.insert("provider", "../custom")
+        assert (try install_project("/site", true, cfg, "", "")).is_err()
+        assert !std.sys.Fs.exists("/site/.ddev")?
+        cfg.values.insert("provider", "live")
+        write_project_file("/site/.ddev/config.yaml", "type: wordpress\n")?
+        add_domain(mut cfg, "store", "bad_name.ddev.site", "pull")?
+        let message = try {
+            install_project("/site", true, cfg, "", "")?
+            ""
+        } catch { ConfigError { message } => message }
+        assert message == "invalid DDEV additional hostname \"bad_name\" derived from domain replacement target \"bad_name.ddev.site\""
+        assert std.sys.Fs.read_text("/site/.ddev/config.yaml")? == "type: wordpress\n"
+    }
+}
+
+test "missing additional_hostnames block appends once in the Go format" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cfg = default_config()
+        write_project_file("/site/.ddev/config.yaml", "type: wordpress\n")?
+        add_domain(mut cfg, "live", "https://site.ddev.site/path?query#part", "both")?
+        install_project("/site", true, cfg, "", "")?
+        assert std.sys.Fs.read_text("/site/.ddev/config.yaml")? == "type: wordpress\nadditional_hostnames:\n  - site\n"
+        install_project("/site", true, cfg, "", "")?
+        assert std.sys.Fs.read_text("/site/.ddev/config.yaml")? == "type: wordpress\nadditional_hostnames:\n  - site"
+    }
+}
+
+test "DDEV replacements accept host ports and omit malformed URL targets" {
+    assert replacement_host("shop.ddev.site:8080") == "shop.ddev.site"
+    assert replacement_host("https://store.example:8443/path%20part") == "store.example"
+    assert replacement_host("https://bad%2eexample.com/") == ""
+    assert replacement_host("https://store.example/a%z") == ""
+    assert replacement_host("https://store.example:bogus/a") == ""
+    assert replacement_host("https://b%C3%BCcher.example/") == "bücher.example"
+}

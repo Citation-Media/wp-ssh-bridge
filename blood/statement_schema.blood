@@ -1,0 +1,93 @@
+namespace bridge
+
+// Column names are kept for one table. Column definitions themselves are
+// borrowed from the current input line and discarded immediately.
+priv fn sql_create_table(line: [u8]) -> str {
+    if !std.bytes.starts_with(line, b"CREATE TABLE ") { return "" }
+    let i: u64 = 13
+    if scan_starts(line, i, b"IF NOT EXISTS ") { i += 14 }
+    if i == line.len() || line[i] != '`' { return "" }
+    let end = std.bytes.find_byte(line, i + 1, line.len(), '`')
+    if end == line.len() { return "" }
+    std.text.from_utf8_slice(line[i + 1..end]) ?? ""
+}
+
+priv fn sql_left(line: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && scan_space(line[i]) { i += 1 }
+    i
+}
+
+priv fn sql_column(line: [u8]) -> Option<SqlColumn> {
+    let start = sql_left(line)
+    if start == 0 || start == line.len() || line[start] != '`' { return .None }
+    let end = std.bytes.find_byte(line, start + 1, line.len(), '`')
+    if end == line.len() { return .None }
+    let name = std.text.from_utf8_slice(line[start + 1..end]) ?? ""
+    let i = end + 1
+    while i < line.len() && line[i] == ' ' { i += 1 }
+    let first = i
+    while i < line.len() && scan_alnum(line[i]) { i += 1 }
+    let typ = ""
+    for j in first..i { typ.push_byte(std.text.ascii_lower(line[j]) & 127) }
+    let column = SqlColumn { name }
+    match typ {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" |
+        "decimal" | "numeric" | "float" | "double" | "real" => { column.kind = .Number }
+        "bit" | "year" | "enum" | "set" | "bool" | "boolean" | "point" | "geometry" => { column.kind = .Other }
+        "date" | "datetime" | "timestamp" | "time" => { column.kind = .Date }
+        "char" | "varchar" | "binary" | "varbinary" => {
+            column.binary = typ is "binary" | "varbinary"
+            if i < line.len() && line[i] == '(' {
+                let close = std.bytes.find_byte(line, i + 1, line.len(), ')')
+                if close < line.len() {
+                    let size = std.text.from_utf8_slice(line[i + 1..close]) ?? ""
+                    column.max_length = std.num.parse_u64(size) ?? 0
+                }
+            }
+        }
+        "tinytext" | "tinyblob" => { column.max_length = 255 }
+        "text" | "blob" => { column.max_length = 65535 }
+        "mediumtext" | "mediumblob" => { column.max_length = 16777215 }
+        _ => {}
+    }
+    .Some(move column)
+}
+
+priv fn sql_list_name(line: [u8], mut at: u64) -> Option<str> {
+    let start = std.bytes.find_byte(line, at, line.len(), '`')
+    if start == line.len() { return .None }
+    let end = std.bytes.find_byte(line, start + 1, line.len(), '`')
+    if end == line.len() { return .None }
+    at = end + 1
+    .Some(std.text.from_utf8_slice(line[start + 1..end]) ?? "")
+}
+
+priv fn sql_track_column(line: [u8], mut columns: Vec<SqlColumn>) {
+    if sql_column(line) is .Some(c) {
+        columns.push(move c)
+        return
+    }
+    if !scan_starts(line, sql_left(line), b"UNIQUE KEY ") { return }
+    let at = std.bytes.find_byte(line, 0, line.len(), '(')
+    while at < line.len() {
+        let .Some(name) = sql_list_name(line, mut at) else { break }
+        for i in 0..columns.len() {
+            if columns[i].name == name { columns[i].unique = true }
+        }
+    }
+}
+
+priv fn sql_columns(head: [u8], columns: Vec<SqlColumn>) -> Vec<SqlColumn> {
+    let at = std.bytes.find_byte(head, 0, head.len(), '(')
+    if at == head.len() { return columns.clone() }
+    let list: Vec<SqlColumn> = []
+    while at < head.len() {
+        let .Some(name) = sql_list_name(head, mut at) else { break }
+        let item = for c in columns {
+            if c.name == name { break c.clone() }
+        } else { SqlColumn { name } }
+        list.push(move item)
+    }
+    list
+}

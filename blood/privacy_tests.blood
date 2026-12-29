@@ -1,0 +1,117 @@
+namespace bridge
+
+priv fn privacy_message(cfg: Config) -> str {
+    let builtin = "users.user_email\npostmeta._billing_email\nwoocommerce_sessions\n"
+    try {
+        validate_privacy_settings(cfg, false, builtin)?
+        ""
+    } catch { ConfigError { message } => message }
+}
+
+test "privacy domain and user ID validation accepts the same ranges as the filter" {
+    let cfg = default_config()
+    for domain in ["", "dev.example.test", "1.2", "x..y", "A.-mail.Z"] {
+        cfg.values.insert("pseudonymize_email_domain", domain.clone())
+        assert privacy_message(cfg) == ""
+    }
+    for domain in ["localhost", "a'.test", "a.b-", ".example", "example.", "a_b.c", "ä.b", "a.b\n"] {
+        cfg.values.insert("pseudonymize_email_domain", domain.clone())
+        assert privacy_message(cfg).starts_with("pseudonymize_email_domain")
+    }
+    cfg.values.insert("pseudonymize_email_domain", "")
+    cfg.values.insert("pseudonymize_keep_user_ids", ", +1, 007, 9223372036854775807,　8　,")
+    assert privacy_message(cfg) == ""
+    for ids in ["1,admin", "0", "-1", "9223372036854775808", "1, 2 3", "+"] {
+        cfg.values.insert("pseudonymize_keep_user_ids", ids.clone())
+        assert privacy_message(cfg) == "pseudonymize_keep_user_ids must be a comma-separated list of user IDs, not ${quote_yaml(ids)}"
+    }
+}
+
+test "privacy rules validate exact strategy names and preserve raw error excerpts" {
+    let cfg = default_config()
+    cfg.rules = [
+        PseudonymizeRule { table: "2_forms", drop: true, user_column: "ignored-" },
+        PseudonymizeRule { table: "crm", columns: " email=email,notes=text,notes=blank ", user_column: "user_id" },
+    ]
+    assert privacy_message(cfg) == ""
+    cfg.rules = [PseudonymizeRule { table: "bad-name" }]
+    assert privacy_message(cfg).contains("must contain only letters")
+    cfg.rules = [PseudonymizeRule { table: "crm" }]
+    assert privacy_message(cfg).contains("either columns or drop")
+    cfg.rules = [PseudonymizeRule { table: "crm", drop: true, columns: "c=text" }]
+    assert privacy_message(cfg).contains("either columns or drop")
+    cfg.rules = [PseudonymizeRule { table: "crm", columns: "bad", user_column: "not valid" }]
+    assert privacy_message(cfg).contains("user_column")
+    for pair in ["", "x", " x =blank ", "=email", "bad-key=blank"] {
+        cfg.rules = [PseudonymizeRule { table: "crm", columns: "notes=text,$pair" }]
+        assert privacy_message(cfg) == "pseudonymize_rules: table \"crm\" has an invalid column entry ${quote_yaml(pair)}; expected column=strategy"
+    }
+    for strategy in ["", "password", "logins", " email", "email=text", "EMAIL"] {
+        cfg.rules = [PseudonymizeRule { table: "crm", columns: "notes=$strategy" }]
+        assert privacy_message(cfg) == "pseudonymize_rules: table \"crm\" uses unknown strategy ${quote_yaml(strategy)}; choose one of blank, city, company, email, first_name, full_name, ip, last_name, login, phone, postcode, street, text, token, user_agent"
+    }
+}
+
+test "keep fields merge custom and adapter rules after validating every entry" {
+    let cfg = default_config()
+    cfg.rules = [
+        PseudonymizeRule { table: "crm", columns: " email=email " },
+        PseudonymizeRule { table: "crm", columns: "notes=text" },
+        PseudonymizeRule { table: "forms", drop: true },
+        PseudonymizeRule { table: "forms", columns: "email=email" },
+    ]
+    cfg.values.insert("pseudonymize_keep_fields", ", crm.public, postmeta._sku, x.meta.key, x.a b,")
+    assert privacy_message(cfg) == ""
+    for field in ["users.user_email", "postmeta._billing_email", "crm.email", "crm.notes"] {
+        cfg.values.insert("pseudonymize_keep_fields", field.clone())
+        assert privacy_message(cfg).contains("$field holds personal data by rule")
+    }
+    for field in ["woocommerce_sessions.session_value", "forms.email"] {
+        cfg.values.insert("pseudonymize_keep_fields", field.clone())
+        assert privacy_message(cfg).contains("$field cannot stay")
+    }
+    for field in ["sku", "a-b.sku", "a.", ".x"] {
+        cfg.values.insert("pseudonymize_keep_fields", "crm.email, $field")
+        assert privacy_message(cfg).contains("${quote_yaml(field)} must be table.column")
+    }
+}
+
+test "privacy errors follow filter order without exposing text or credentials" {
+    let cfg = default_config()
+    cfg.values.insert("local_admin", "invalid login:private")
+    cfg.values.insert("pseudonymize_keep_fields", "invalid")
+    cfg.values.insert("pseudonymize_keep_text", "private@")
+    cfg.rules = [PseudonymizeRule { table: "bad-name" }]
+    cfg.values.insert("pseudonymize_keep_user_ids", "-1")
+    cfg.values.insert("pseudonymize_email_domain", "localhost")
+    assert privacy_message(cfg).starts_with("pseudonymize_email_domain")
+    cfg.values.insert("pseudonymize_email_domain", "")
+    assert privacy_message(cfg).starts_with("pseudonymize_keep_user_ids")
+    cfg.values.insert("pseudonymize_keep_user_ids", "")
+    assert privacy_message(cfg).starts_with("pseudonymize_rules")
+    cfg.rules = []
+    let message = privacy_message(cfg)
+    assert message.starts_with("pseudonymize_keep_text") && !message.contains("private")
+    cfg.values.insert("pseudonymize_keep_text", "private(at)shop.test")
+    let encoded = try {
+        validate_privacy_settings(cfg, true, "")?
+        ""
+    } catch { ConfigError { message } => message }
+    assert encoded == message
+    cfg.values.insert("pseudonymize_keep_text", "company")
+    assert privacy_message(cfg).starts_with("pseudonymize_keep_fields")
+    cfg.values.insert("pseudonymize_keep_fields", "")
+    let admin = privacy_message(cfg)
+    assert admin.starts_with("local_admin") && !admin.contains("private")
+}
+
+test "local administrator validation splits on the first colon and limits the login" {
+    let name = "012345678901234567890123456789012345678901234567890123456789"
+    for raw in ["", "none", "a:b:c", "_: ", "9-_.@a::", "$name:password", "none:pass", "a:ä"] {
+        assert admin_ok(raw)
+    }
+    for raw in ["None", "a", "a:", ":x", "@a:x", "-a:x", ".a:x", "a b:x", "a':x",
+        "ä:x", "${name}1:pw", "a:x\n", "a:\ry"] {
+        assert !admin_ok(raw)
+    }
+}

@@ -1,0 +1,92 @@
+namespace bridge
+
+// Only plain scans can borrow a stable identity registry and name dictionary.
+// Each worker owns its cells, rewritten output and replacement counters.
+@derive(Copy)
+priv struct RowRange { start: u64, end: u64 }
+priv struct ScanPart {
+    rows: u64 = 0
+    stats: ScanStats = ScanStats {}
+    output: std.bytes.Bytes = std.bytes.Bytes.new()
+    changed: bool = false
+}
+
+priv fn scan_part(sql: [u8], span: RowRange, layout: RowLayout, f: FilterState) -> ScanPart fails { HostError } {
+    let cells = Vec.with_capacity<SqlCell>(layout.columns.len())
+    let part = ScanPart {}
+    let pos = span.start
+    while pos < span.end {
+        let start = pos
+        pos += 1
+        sql_read_row(sql, mut pos, layout.columns, mut cells)?
+        if cells.len() != layout.columns.len() {
+            fail HostError { message: "a row of ${layout.name} has ${cells.len()} values for ${layout.columns.len()} columns" }
+        }
+        let r = RowState {}
+        scan_cells(f.ids, f.names, f.keep, layout, mut cells, mut r, false, mut part.stats)
+        let edited = for c in cells { if !c.literal.is_empty() { break true } } else { false }
+        if edited {
+            if !part.changed {
+                part.output.push_bytes(sql[span.start..start])
+                part.changed = true
+            }
+            sql_write_row(cells, mut part.output)
+        } else if part.changed { part.output.push_bytes(sql[start..pos]) }
+        part.rows += 1
+        if pos < span.end && part.changed { part.output.push_byte(',') }
+        pos += 1
+    }
+    part
+}
+
+// Split only at verified tuple boundaries. Workers join before the borrowed
+// statement is cleared. Merge in input order after all workers succeed.
+priv fn scan_parallel(sql: [u8], values: u64, first: u64, layout: RowLayout, f: FilterState,
+    mut out: std.bytes.Bytes) -> Option<ScanPart> needs { std.tasks.Tasks } fails { HostError } {
+    let width = std.num.min(std.tasks.Tasks.width(), 4)
+    if width < 2 { return .None }
+    let spans: Vec<RowRange> = []
+    let unused: Vec<SqlCell> = []
+    let pos = first
+    let start = first
+    let target = (sql.len() - first) / width
+    loop {
+        if pos >= sql.len() || sql[pos] != '(' { return .None }
+        pos += 1
+        sql_walk_row(sql, mut pos, layout.columns, mut unused, false)?
+        if pos >= sql.len() { return .None }
+        if sql[pos] == ';' {
+            if pos + 1 != sql.len() || spans.is_empty() { return .None }
+            spans.push(RowRange { start, end: pos })
+            break
+        }
+        if sql[pos] != ',' { return .None }
+        if spans.len() + 1 < width && pos - start >= target {
+            spans.push(RowRange { start, end: pos })
+            start = pos + 1
+        }
+        pos += 1
+    }
+    // A nonempty span always yields at least one row. On failure let
+    // the serial parser produce its normal diagnostic before committing.
+    let parts = std.tasks.par_map(spans.view_of(), |span| scan_part(sql, span, layout, f) ?? ScanPart {})
+    let total = ScanPart {}
+    for part in parts {
+        if part.rows == 0 { return .None }
+        total.changed = total.changed || part.changed
+        total.rows += part.rows
+        total.stats.emails += part.stats.emails
+        total.stats.other += part.stats.other
+    }
+    if total.changed {
+        out.push_bytes(sql[0..values])
+        out.push_str(" VALUES ")
+        for i in 0..parts.len() {
+            if parts[i].changed { out.push_bytes(parts[i].output.view_of()) }
+            else { out.push_bytes(sql[spans[i].start..spans[i].end]) }
+            out.push_byte(sql[spans[i].end])
+        }
+    } else { out.push_bytes(sql) }
+    out.push_byte(10)
+    .Some(move total)
+}

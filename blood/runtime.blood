@@ -1,0 +1,224 @@
+namespace bridge
+
+// Keep the original runtime probe in the session. A second status invocation
+// could describe a different project if a container changed in between.
+@derive(std.Json)
+pub struct Runtime {
+    pub root: str
+    pub mode: str
+    pub path: str = ""
+    pub kind: str = ""
+    pub url: str = ""
+    pub docroot: str = ""
+    pub ddev: str = ""
+    pub wp_env: str = ""
+}
+
+priv fn marker(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).is_ok()
+}
+
+// Detection precedes full config parsing. DDEV's own YAML file can include
+// arbitrary unrelated keys, so only read the requested scalar here.
+priv fn runtime_scalar(text: str, key: str) -> str {
+    for line in text.lines() {
+        let i = line.find(":") ?? line.len()
+        if i == line.len() || trim_space(line[0..i]) != key { continue }
+        let s = trim_space(line[i + 1..line.len()])
+        let first: u64 = 0
+        let last = s.len()
+        while first < last && (s.byte(first) is '"' | 39) { first += 1 }
+        while last > first && (s.byte(last - 1) is '"' | 39) { last -= 1 }
+        return s[first..last].clone()
+    }
+    ""
+}
+
+priv fn pin_in(path: str) -> str needs { std.sys.Fs } {
+    runtime_scalar(std.sys.Fs.read_text(path) ?? "", "integration")
+}
+
+priv fn config_pin(start: str, config: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs(config) { return pin_in(config) }
+    let dir = start.clone()
+    loop {
+        if config.is_empty() {
+            // The nearest project owns the pin even if its file has none.
+            let plain = std.path.join(dir, ".wp-ssh.yaml")
+            let ddev = std.path.join(dir, ".ddev/wp-ssh.yaml")
+            let found = marker(plain)
+            if found {
+                let mode = pin_in(plain)
+                if !mode.is_empty() { return mode }
+            }
+            if marker(ddev) { return pin_in(ddev) }
+            if found { return "" }
+        } else {
+            let path = std.path.normalize(std.path.join(dir, config))
+            if marker(path) { return pin_in(path) }
+        }
+        dir = std.path.parent(dir) catch { NotFound {} => break }
+    }
+    if config.is_empty() { "" } else { pin_in(config) }
+}
+
+priv fn runtime_pin(start: str, pin: str, config: str) -> str
+    needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    let source = if !pin.is_empty() { pin.clone() }
+        else { std.sys.Env.var_non_empty("WP_SSH_INTEGRATION") ?? config_pin(start, config) }
+    match std.text.ascii_lower_str(trim_space(source)) {
+        "" => "",
+        "ddev" => "ddev",
+        "wp-env" | "wpenv" => "wp-env",
+        "standalone" => "standalone",
+        _ => fail ConfigError { message: "unknown integration ${quote_yaml(source)}; use ddev, wp-env, or standalone" },
+    }
+}
+
+priv fn marker_root(start: str, mode: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        let ddev = marker(std.path.join(dir, ".ddev/config.yaml"))
+        if mode == "ddev" {
+            if ddev { return .Some(dir) }
+        } else {
+            if marker(std.path.join(dir, ".wp-env.json")) || marker(std.path.join(dir, ".wp-env.override.json")) {
+                return .Some(dir)
+            }
+            // An ancestor playground must not redirect a standalone checkout.
+            if ddev || marker(std.path.join(dir, ".wp-ssh.yaml")) || marker(std.path.join(dir, ".ddev/wp-ssh.yaml")) {
+                return .None
+            }
+        }
+        dir = std.path.parent(dir) catch { NotFound {} => return .None }
+    }
+}
+
+priv fn description(record: std.json.Cursor) -> Runtime fails { std.json.Bad } {
+    // Validate the runtime fields before selecting DDEV. Otherwise
+    // a malformed description can fail much later, after selecting a root.
+    let _ = record.opt_str("name")?
+    let fallback = record.str_or("approot", "")?
+    let root = record.str_or("app_root", "")?
+    if root.is_empty() { root = fallback }
+    let url = trim_space(record.str_or("primary_url", "")?)
+    let n = url.len()
+    while n > 1 && url.byte(n - 1) == '/' { n -= 1 }
+    Runtime {
+        root, mode: "ddev", kind: record.str_or("type", "")?, url: url[0..n].clone(),
+        ddev: std.text.from_utf8_slice(record.raw()?) ?? "",
+    }
+}
+
+// DDEV emits a stream of log records. Prefer its nested raw description,
+// falling back to the first bare JSON object on older DDEV versions.
+priv fn parse_description(output: str) -> Option<Runtime> {
+    let stream = std.json.Cursor.new(output)
+    let first: Option<Runtime> = .None
+    loop {
+        let .Some(doc) = stream.next_doc() catch { std.json.Bad { .. } => break } else { break }
+        if (doc.opt_field("raw") catch { std.json.Bad { .. } => break }) is .Some(raw) {
+            return .Some(description(raw) catch { std.json.Bad { .. } => break })
+        }
+        if first.is_none() {
+            first = .Some(description(doc) catch { std.json.Bad { .. } => break })
+        }
+    }
+    first
+}
+
+priv fn probe_ddev(start: str, root: str) -> Option<Runtime>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command("ddev")
+    std.sys.arg(mut cmd, "describe")
+    std.sys.arg(mut cmd, "-j")
+    std.sys.in_dir(mut cmd, start)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None
+    }
+    let .Some(rt) = parse_description(out.stdout) else { return .None }
+    if rt.root.is_empty() { rt.root = root.clone() }
+    let yaml = std.sys.Fs.read_text(std.path.join(rt.root, ".ddev/config.yaml")) ?? ""
+    if rt.kind.is_empty() { rt.kind = runtime_scalar(yaml, "type") }
+    let source = std.sys.Env.var("DDEV_DOCROOT") ?? ""
+    if source.is_empty() || source == "." { source = runtime_scalar(yaml, "docroot") }
+    let first: u64 = 0
+    let last = source.len()
+    while first < last && source.byte(first) == '/' { first += 1 }
+    while last > first && source.byte(last - 1) == '/' { last -= 1 }
+    rt.docroot = source[first..last].clone()
+    .Some(rt)
+}
+
+priv fn wp_env_command(root: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } {
+    let local = std.path.join(root, "node_modules/.bin/wp-env")
+    let cmd = if marker(local) { std.sys.command(local) }
+        else if std.sys.which("wp-env", .AllowScripts).is_some() { std.sys.command("wp-env") }
+        else {
+            let npx = std.sys.command("npx")
+            std.sys.arg(mut npx, "--yes")
+            std.sys.arg(mut npx, "@wordpress/env")
+            npx
+        }
+    std.sys.arg(mut cmd, "status")
+    std.sys.arg(mut cmd, "--json")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    cmd
+}
+
+priv fn wp_env_status(text: str) -> bool fails { std.json.Bad } {
+    let stream = std.json.Cursor.new(text)
+    let .Some(status) = stream.next_doc()? else { return false }
+    let _ = status.opt_str("status")?
+    let _ = status.opt_str("runtime")?
+    if status.opt_field("urls")? is .Some(urls) { let _ = urls.opt_str("development")? }
+    // A stopped site still belongs to wp-env. Preflight reports its state.
+    let ok = !status.str_or("installPath", "")?.is_empty()
+    ok && stream.at_end()
+}
+
+priv fn detect_runtime(start: str, mode: str) -> Runtime
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ConfigError } {
+    let ddev_found = false
+    if mode.is_empty() || mode == "ddev" {
+        if marker_root(start, "ddev") is .Some(dir) {
+            ddev_found = true
+            if probe_ddev(start, dir) is .Some(rt) { return rt }
+            if mode == "ddev" {
+                fail ConfigError { message: "integration is pinned to ddev, but `ddev describe -j` did not succeed; start the project with ddev start" }
+            }
+        } else if mode == "ddev" {
+            fail ConfigError { message: "integration is pinned to ddev, but no .ddev/config.yaml was found above the working directory" }
+        }
+    }
+    if mode.is_empty() || mode == "wp-env" {
+        if marker_root(start, "wp-env") is .Some(dir) {
+            let status: Option<std.sys.Output> = try std.sys.Process.run(wp_env_command(dir))
+            if status is .Some(out) && (wp_env_status(out.stdout) ?? false) {
+                return Runtime { root: dir, mode: "wp-env", wp_env: out.stdout }
+            }
+            // An unrecognized wp-env tree must never receive a standalone rsync.
+            let message = "this is a wp-env project but `wp-env status --json` did not succeed; start it with wp-env start, or install wp-env (npm install --save-dev @wordpress/env). Pass --integration standalone or set WP_SSH_INTEGRATION=standalone to override"
+            if ddev_found {
+                message.push(". The repository also contains a DDEV project; if DDEV is intended, run ddev start or pass --integration ddev")
+            }
+            fail ConfigError { message }
+        }
+        if mode == "wp-env" {
+            fail ConfigError { message: "integration is pinned to wp-env, but no .wp-env.json was found above the working directory" }
+        }
+    }
+    Runtime { root: start.clone(), mode: "standalone" }
+}
+
+pub fn resolve_runtime(start: str, pin: str, config: str) -> Runtime
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ConfigError } {
+    let path = if config.is_empty() { std.sys.Env.var("WP_SSH_CONFIG_FILE") ?? "" } else { config.clone() }
+    let rt = detect_runtime(start, runtime_pin(start, pin, path)?)?
+    if path.is_empty() {
+        path = if rt.mode == "ddev" { ".ddev/wp-ssh.yaml" } else { ".wp-ssh.yaml" }
+    }
+    rt.path = if std.path.is_abs(path) { path } else { std.path.normalize(std.path.join(rt.root, path)) }
+    rt
+}

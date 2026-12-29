@@ -164,9 +164,13 @@ func holdsAddress(text string) bool {
 
 // pseudonymizeSpec is everything the filter needs to know about a project.
 type pseudonymizeSpec struct {
-	EmailDomain string
-	KeepUserIDs []int
-	Tables      map[string]tableRule
+	// The Blood backend binds the same project overrides to its own adapters.
+	// Keep only privacy settings here, never the full project credentials.
+	projectRules []PseudonymizeRule
+	keepFields   string
+	EmailDomain  string
+	KeepUserIDs  []int
+	Tables       map[string]tableRule
 	// Protected names, per table, the columns and keys that only the email scan may touch.
 	Protected map[string]map[string]bool
 	KeepText  []string
@@ -232,11 +236,13 @@ func buildPseudonymizeSpec(cfg Config) (pseudonymizeSpec, error) {
 		protect(field.table, field.name)
 	}
 	return pseudonymizeSpec{
-		EmailDomain: defaultString(cfg.PseudonymizeEmailDomain, defaultPseudonymEmailDomain),
-		KeepUserIDs: keepIDs,
-		Tables:      tables,
-		Protected:   protected,
-		KeepText:    keepText,
+		projectRules: cfg.PseudonymizeRules,
+		keepFields:   cfg.PseudonymizeKeepFields,
+		EmailDomain:  defaultString(cfg.PseudonymizeEmailDomain, defaultPseudonymEmailDomain),
+		KeepUserIDs:  keepIDs,
+		Tables:       tables,
+		Protected:    protected,
+		KeepText:     keepText,
 	}, nil
 }
 

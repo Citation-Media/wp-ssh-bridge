@@ -1,0 +1,107 @@
+namespace bridge
+
+// Only the first 256 bytes of each line are needed to inventory a dump.
+// A doubled backtick in a name stands for one literal backtick.
+priv fn collect_stage_table(mut tables: Vec<str>, line: [u8]) fails { HostError } {
+    if !std.bytes.starts_with(line, b"CREATE TABLE ") { return }
+    let i: u64 = 13
+    if scan_starts(line, i, b"IF NOT EXISTS ") { i += 14 }
+    if i == line.len() || line[i] != '`' { return }
+    i += 1
+    let start = i
+    while i < line.len() {
+        i = std.bytes.find_byte(line, i, line.len(), '`')
+        if i == line.len() { return }
+        if i + 1 < line.len() && line[i+1] == '`' { i += 2; continue }
+        if i > start {
+            let name = std.text.from_utf8_slice(line[start..i]) catch {
+                std.Malformed { .. } => fail HostError { message: "invalid UTF-8 in database table name" }
+            }
+            tables.push(name.replace("``", "`"))
+        }
+        return
+    }
+}
+
+// Rows may follow VALUES on the header line or one per following line.
+// Stored routines are code. The marker appended by the filter is a
+// separate INSERT for a table other than the current one.
+priv fn stage_rows_start(mut d: StageDump, line: [u8]) -> Option<u64> fails { HostError } {
+    if d.inserting {
+        if line.is_empty() { return .None }
+        return .Some(0)
+    }
+    if std.bytes.starts_with(line, b"DELIMITER ") {
+        d.routine = (std.text.from_utf8_slice(line[10..line.len()]) ?? "").trim() != ";"
+        return .None
+    }
+    if d.routine { return .None }
+    let name = sql_create_table(line)
+    if !name.is_empty() {
+        d.table = move name
+        d.definition.clear()
+        d.creating = true
+    } else if d.creating {
+        if !line.is_empty() && line[0] == ')' { d.creating = false }
+        else { stage_column(mut d.definition, line) }
+    } else if sql_token(line, "insert") || sql_token(line, "replace") {
+        let marker = "` (`option_name`, `option_value`, `autoload`) VALUES ('wp_ssh_bridge_pseudonymized', '"
+        if std.bytes.find(line, 0, line.len(), marker) < line.len() { return .None }
+        let head = "INSERT INTO `${d.table}`"
+        let at = std.bytes.find(line, 0, line.len(), b" VALUES")
+        if d.table.is_empty() || !std.bytes.starts_with(line, head) || at == line.len() || at < head.len() {
+            fail HostError { message: "the dump holds an INSERT statement in an unknown form" }
+        }
+        d.columns = stage_columns(d.definition, line[head.len()..at])
+        d.inserting = true
+        if stage_nonspace(line, at + 7) { return .Some(at + 7) }
+    }
+    .None
+}
+
+priv fn stage_line(mut d: StageDump, line: [u8], mut out: std.bytes.Bytes) fails { HostError } {
+    if !d.probe { collect_stage_table(mut d.tables, line[0..std.num.min(line.len(), 256)])? }
+    let n = line.len()
+    while n > 0 && (line[n-1] is '\r' | '\n') { n -= 1 }
+    if stage_rows_start(mut d, line[0..n])? is .Some(pos) {
+        stage_rows(mut d, line, pos, mut out)?
+    } else if !d.probe { out.push_bytes(line) }
+    if d.inserting && n > 0 && line[n-1] == ';' { d.inserting = false }
+}
+
+// In the common plain-copy path the caller writes the original chunk
+// directly. URL probing and rewriting retain at most one incomplete line.
+priv fn stage_feed(mut d: StageDump, mut partial: std.bytes.Bytes, chunk: [u8], mut out: std.bytes.Bytes)
+    fails { HostError } {
+    let plain = !d.probe && d.matcher.pairs.is_empty()
+    let start: u64 = 0
+    while start < chunk.len() && !d.done {
+        let end = std.bytes.find_byte(chunk, start, chunk.len(), '\n')
+        if plain {
+            let n = std.num.min(end - start, 256 - partial.len())
+            partial.push_bytes(chunk[start..start+n])
+            if end == chunk.len() { return }
+            collect_stage_table(mut d.tables, partial.view_of())?
+            partial.clear()
+        } else if end == chunk.len() {
+            partial.push_bytes(chunk[start..end])
+            return
+        } else if partial.is_empty() {
+            stage_line(mut d, chunk[start..end+1], mut out)?
+        } else {
+            partial.push_bytes(chunk[start..end+1])
+            stage_line(mut d, partial.view_of(), mut out)?
+            sql_clear(mut partial)
+        }
+        start = end + 1
+    }
+}
+
+priv fn stage_finish(mut d: StageDump, partial: std.bytes.Bytes, mut out: std.bytes.Bytes) fails { HostError } {
+    if d.done { return }
+    if !partial.is_empty() {
+        if !d.probe && d.matcher.pairs.is_empty() { collect_stage_table(mut d.tables, partial.view_of())? }
+        else { stage_line(mut d, partial.view_of(), mut out)? }
+    }
+    if !d.done && d.inserting { fail HostError { message: "the dump ends inside an INSERT statement" } }
+}

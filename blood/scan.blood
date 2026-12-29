@@ -1,0 +1,125 @@
+namespace bridge
+
+// All positions count bytes. A match can begin before the trigger byte
+// (an @ or a colon), but never before the caller's copied position.
+@derive(Copy, Eq)
+pub enum ScanKind { None, Email, Phone, IPv4, IPv6, MappedIPv4, IBAN, Card }
+
+@derive(Copy, Eq)
+pub struct ScanHit {
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub next: u64 = 0
+    pub kind: ScanKind = .None
+}
+
+pub fn scan_placeholder(kind: ScanKind) -> str {
+    match kind {
+        .Phone => "+00 000 0000000",
+        .IPv4 => "192.0.2.1",
+        .IPv6 => "2001:db8::1",
+        .MappedIPv4 => "::ffff:192.0.2.1",
+        .IBAN => "XX00REDACTED",
+        .Card => "0000-0000-0000-0000",
+        .None | .Email => ""
+    }
+}
+
+@inline
+priv fn scan_hit(kind: ScanKind, start: u64, end: u64) -> ScanHit {
+    ScanHit { kind, start, end, next: end }
+}
+
+@inline
+priv fn scan_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+priv fn scan_alpha(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+
+@inline
+priv fn scan_alnum(c: u8) -> bool { scan_alpha(c) || scan_digit(c) }
+
+@inline
+priv fn scan_word(c: u8) -> bool { c >= 128 || scan_alnum(c) }
+
+@inline
+priv fn scan_hex(c: u8) -> u64 {
+    if scan_digit(c) { return (c - '0').to_u64() }
+    let lower = c | 32
+    if lower >= 'a' && lower <= 'f' { return (lower - 'a').to_u64() + 10 }
+    16
+}
+
+@inline
+priv fn scan_escape_before(s: [u8], i: u64) -> bool {
+    i >= 2 && s[i - 2] == '\\' && (s[i - 1] is 'n' | 'r' | 't' | 'b' | 'f')
+}
+
+pub fn scan_word_starts_at(s: [u8], i: u64) -> bool {
+    if i == 0 { return true }
+    if i > s.len() { return false }
+    if s[i - 1] < 128 { return !scan_alnum(s[i - 1]) || scan_escape_before(s, i) }
+    let start = i - 1
+    while start > 0 && i - start < 4 && (s[start] & 192) == 128 { start -= 1 }
+    let prev = std.bytes.decode_utf8_at(s[0..i], start) catch { std.Malformed { .. } => return false }
+    (scan_unicode_flags(prev.c) & 1) == 0
+}
+
+priv fn scan_equal_fold(s: [u8], expected: str) -> bool {
+    if s.len() != expected.len() { return false }
+    for i in 0..s.len() {
+        let c = s[i]
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        if c != expected.byte(i) { return false }
+    }
+    true
+}
+
+// Scan a single trigger byte, allowing a name dictionary to participate
+// between triggers. A miss can still ask to skip the rest of a token.
+priv fn scan_at(s: [u8], at: u64, copied: u64, emails_only: bool, skip_numbers: bool) -> ScanHit {
+    if at >= s.len() || at < copied { return ScanHit {} }
+    let c = s[at]
+    if c is '@' | '&' | '%' | '\\' | '[' | '(' {
+        let hit = scan_email(s, at, copied)
+        if c != '(' || hit.next > at { return hit }
+    }
+    if emails_only { return ScanHit {} }
+    if c >= 'A' && c <= 'Z' { return scan_iban(s, at) }
+    if skip_numbers { return ScanHit {} }
+    if scan_digit(c) { return scan_number(s, at) }
+    if c is '+' | '(' { return scan_prefixed_phone(s, at) }
+    if c == ':' { return scan_ipv6(s, at, copied) }
+    ScanHit {}
+}
+
+// The caller decides which addresses belong to kept or pseudonymized
+// identities. Advance at to hit.next but leave copied unchanged for them.
+priv fn scan_next(s: [u8], at: u64, copied: u64, emails_only: bool, skip_numbers: bool) -> ScanHit {
+    let i = if at < copied { copied } else { at }
+    while i < s.len() {
+        let c = s[i]
+        if (c >= 'a' && c <= 'z') || c >= 128 || c == ' ' {
+            i += 1
+            continue
+        }
+        let hit = scan_at(s, i, copied, emails_only, skip_numbers)
+        if hit.kind != .None { return hit }
+        i = if hit.next > i { hit.next } else { i + 1 }
+    }
+    ScanHit { next: s.len() }
+}
+
+priv fn scan_unicode_flags(c: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = SCAN_RANGES.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if (SCAN_RANGES[mid] >> 2) > c { hi = mid } else { lo = mid }
+    }
+    SCAN_RANGES[lo] & 3
+}
+
+pub fn scan_name_char(c: u32) -> bool {
+    (scan_unicode_flags(c) & 2) != 0
+}

@@ -1,0 +1,53 @@
+namespace bridge
+
+// Read the actual option row when the prefix is available. If the
+// database query fails the push cannot assume that a guard is absent.
+priv fn push_option(s: Session, name: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let prefix = stage_local_prefix(s)
+    let output = if prefix.is_empty() {
+        local_wp(s, WPCommand { side: "local", mode: "output", args: ["option", "get", name.clone()] }) ?? ""
+    } else {
+        let query = "SELECT option_value FROM `${prefix}options` WHERE option_name = '${name}'"
+        local_wp(s, WPCommand { side: "local", mode: "output", args: ["db", "query", query, "--skip-column-names"] })?
+    }
+    let result = ""
+    for line in output.lines() {
+        let item = trim_space(line)
+        if !item.is_empty() { result = move item }
+    }
+    result
+}
+
+priv fn push_admin_query(prefix: str, login: str) -> str {
+    let user = quote_domain(login)
+    "\nUPDATE `${prefix}users` SET user_pass = '!pseudonymized' WHERE user_login = $user;\nDELETE FROM `${prefix}options` WHERE option_name = 'wp_ssh_bridge_local_admin';\n"
+}
+
+priv fn push_admin_login(login: str) -> bool {
+    !login.contains(":") && admin_ok("$login:x")
+}
+
+// DDEV can supply a pre-built gzip dump. Append a separate gzip member
+// without rewriting that file or changing the local account itself.
+priv fn push_lock_admin(s: Session)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    let login = push_option(s, "wp_ssh_bridge_local_admin") catch {
+        HostError { message } => fail HostError { message: "could not check whether the local database holds a local administrator, so the push stops: $message" }
+    }
+    if !push_admin_login(login) { return }
+    let prefix = stage_local_prefix(s)
+    if prefix.is_empty() {
+        fail HostError { message: "the local administrator $login cannot be locked for the push, because the local table prefix could not be read; delete the account first" }
+    }
+    let file = NativeIO.zopen(s.dump.local, 2)
+    if file == 0 { fail HostError { message: "could not append to compressed database dump ${s.dump.local}" } }
+    gzip_write(file, push_admin_query(prefix, login)) catch {
+        HostError { message } => {
+            gzip_release(file)
+            fail HostError { message }
+        }
+    }
+    gzip_close(file)?
+    ui("info", "The local administrator $login is pushed without a working password.")
+}

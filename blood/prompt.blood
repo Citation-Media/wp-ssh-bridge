@@ -1,0 +1,181 @@
+namespace bridge
+
+// ssh -G expands a host alias locally. A missing ssh binary or an unknown
+// alias should not block setup. Invalid destinations fail during validation.
+pub fn resolve_destination(raw: str) -> Option<Destination> needs { std.sys.Process } {
+    let dest = parse_destination(raw) catch { ConfigError { .. } => return .None }
+    let address = dest.address()
+    if address.starts_with("-") { return .None }
+    let cmd = std.sys.command("ssh")
+    if !dest.port.is_empty() {
+        std.sys.arg(mut cmd, "-p")
+        std.sys.arg(mut cmd, dest.port)
+    }
+    for option in ["BatchMode=yes", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
+                   "PubkeyAuthentication=yes", "PreferredAuthentications=publickey"] {
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, option)
+    }
+    std.sys.arg(mut cmd, "-G")
+    std.sys.arg(mut cmd, address)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => return .None
+    }
+    parse_ssh_dump(out.stdout)
+}
+
+// One read may deliver multiple answers through a pipe, or just part of
+// a multi-byte character. Decode only complete lines and retain the rest.
+priv struct Prompts {
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    eof: bool = false
+}
+
+priv fn Prompts.line(mut p: Prompts) -> str needs { std.sys.Stdio } fails { ConfigError } {
+    if p.offset == p.buffer.len() {
+        p.buffer.clear()
+        p.offset = 0
+    }
+    let end = p.offset
+    while !p.eof {
+        end = std.bytes.find_byte(p.buffer, end, p.buffer.len(), '\n')
+        if end < p.buffer.len() { break }
+        let count = std.sys.Stdio.read_in(mut p.buffer) catch {
+            std.sys.IoError { .. } => fail ConfigError { message: "cannot read standard input" }
+        }
+        p.eof = count == 0
+    }
+    let input = p.buffer.to_str_range(p.offset, end) catch {
+        std.Malformed { .. } => fail ConfigError { message: "invalid UTF-8 in standard input" }
+    }
+    p.offset = if end < p.buffer.len() { end + 1 } else { end }
+    trim_space(input)
+}
+
+priv fn prompt_write(text: str) needs { std.sys.Stdio } fails { ConfigError } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { .. } => fail ConfigError { message: "cannot write prompt" }
+    }
+}
+
+priv fn Prompts.ask(mut p: Prompts, label: str, current: str, required: bool) -> str
+    needs { std.sys.Stdio } fails { ConfigError } {
+    if required && !current.is_empty() { return current.clone() }
+    let prompt = if current.is_empty() { "$label: " } else { "$label [${std.text.escape_term_hazards(current)}]: " }
+    loop {
+        prompt_write(prompt)?
+        let answer = p.line()?
+        if !answer.is_empty() { return answer }
+        if !required { return current.clone() }
+        if p.eof { fail ConfigError { message: "$label is required" } }
+        prompt_write("This value is required.\n")?
+    }
+}
+
+priv fn Prompts.yes(mut p: Prompts, label: str, current: bool) -> bool
+    needs { std.sys.Stdio } fails { ConfigError } {
+    let choice = if current { "y" } else { "n" }
+    loop {
+        prompt_write("$label [$choice]: ")?
+        let answer = p.line()?
+        match std.text.ascii_lower_str(answer) {
+            "" => return current,
+            "yes" | "y" | "true" | "1" => return true,
+            "no" | "n" | "false" | "0" => return false,
+            _ => prompt_write("Enter yes or no.\n")?,
+        }
+    }
+}
+
+priv struct Question {
+    key: str
+    label: str
+    fallback: str = ""
+    required: bool = false
+}
+
+priv fn Prompts.field(mut p: Prompts, mut cfg: Config, q: Question)
+    needs { std.sys.Stdio } fails { ConfigError } {
+    let current = value(cfg, q.key)
+    let answer = p.ask(q.label, if current.is_empty() { q.fallback.clone() } else { current }, q.required)?
+    cfg.values.insert(q.key.clone(), move answer)
+}
+
+priv fn Prompts.toggle(mut p: Prompts, mut cfg: Config, key: str, label: str)
+    needs { std.sys.Stdio } fails { ConfigError } {
+    let enabled = p.yes(label, value(cfg, key) == "true")?
+    cfg.values.insert(key.clone(), if enabled { "true" } else { "false" })
+}
+
+priv fn Prompts.target(mut p: Prompts, mut cfg: Config, side: str, required: bool)
+    needs { std.sys.Process, std.sys.Stdio } fails { ConfigError } {
+    let push = side == "push"
+    let prefix = if push { "Push SSH" } else { "SSH" }
+    let remote = if push { "Push" } else { "Remote" }
+    p.field(mut cfg, key: "provider", label: "Provider name", fallback: "wp-ssh")?
+    let destination = "${side}_destination"
+    let split = !value(cfg, "${side}_user").is_empty() && !value(cfg, "${side}_host").is_empty()
+    if !required || (value(cfg, destination).is_empty() && !split) {
+        let label = "$prefix destination (user@host[:port] or ~/.ssh/config alias; empty to enter user and host separately)"
+        let answer = p.ask(label, value(cfg, destination), false)?
+        if !answer.is_empty() {
+            if resolve_destination(answer) is .Some(dest) {
+                prompt_write("  resolves to ${dest.describe()}\n")?
+            }
+            cfg.values.insert(destination.clone(), move answer)
+            for key in ["user", "host", "port"] {
+                let _ = cfg.values.remove("${side}_$key")
+            }
+        }
+    }
+    if value(cfg, destination).is_empty() {
+        p.field(mut cfg, key: "${side}_user", label: "$prefix user", required: required)?
+        p.field(mut cfg, key: "${side}_host", label: "$prefix host", required: required)?
+        p.field(mut cfg, key: "${side}_port", label: "$prefix port", fallback: "22")?
+    }
+    p.field(mut cfg, key: "${side}_remote_path", label: "$remote WordPress absolute path", required: required)?
+    p.field(mut cfg, key: "${side}_remote_tmp_dir", label: "$remote temp dir", fallback: "/tmp")?
+    if push { p.field(mut cfg, key: "push_url", label: "Push target URL")? }
+    p.field(mut cfg, key: "local_wp_path", label: "Local WordPress path")?
+    if !push { p.toggle(mut cfg, "clone_images", "Clone uploads/media")? }
+    p.toggle(mut cfg, "skip_search_replace", "Skip URL search-replace")?
+}
+
+pub fn prompt_config(mut cfg: Config, command: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { ConfigError } {
+    let p = Prompts {}
+    if command == "init" {
+        p.target(mut cfg, "pull", false)?
+        let configured = !value(cfg, "push_destination").is_empty() ||
+            !value(cfg, "push_host").is_empty() || !value(cfg, "push_remote_path").is_empty()
+        if p.yes("Configure a push target", configured)? { p.target(mut cfg, "push", false)? }
+    } else {
+        p.target(mut cfg, if command == "push" { "push" } else { "pull" }, true)?
+    }
+}
+
+priv fn confirm_operation(cfg: Config, action: str) needs { std.sys.Stdio } fails { ConfigError } {
+    let push = action == "push"
+    let label = if push { "Push target" } else { "Pull source" }
+    let side = if push { "push" } else { "pull" }
+    let target = configured_address(cfg, side)
+    let path = remote_path(cfg, side)
+    prompt_write("$label: $target:$path\n")?
+    let p = Prompts {}
+    if !p.yes("Continue", false)? { fail ConfigError { message: "$action cancelled" } }
+}
+
+priv fn confirm_real_data(cfg: Config) needs { std.sys.Stdio } fails { ConfigError } {
+    if value(cfg, "skip_pseudonymize") != "true" { return }
+    // A pipe, --yes and --silent must never authorize a real-data pull.
+    if !std.sys.Stdio.is_tty(0) {
+        fail ConfigError { message: "pseudonymization is switched off, and pulling real personal data needs a person to confirm it in a terminal. Run this pull yourself, or remove --skip-pseudonymize, skip_pseudonymize, and WP_SSH_SKIP_PSEUDONYMIZE to pull pseudonyms" }
+    }
+    let source = configured_address(cfg, "pull")
+    prompt_write("Pseudonymization is off: this pull transfers real personal data from $source to this machine.\nType \"real data\" to continue: ")?
+    let prompt = Prompts {}
+    if prompt.line()? != "real data" {
+        fail ConfigError { message: "pull cancelled: real personal data was not confirmed" }
+    }
+}

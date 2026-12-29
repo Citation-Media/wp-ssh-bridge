@@ -1,0 +1,16 @@
+namespace bridge
+
+priv struct Session {
+    cfg: Config
+    t: Transfer
+    output: str = ""
+    local: LocalState = LocalState {}
+    stage: StageState = StageState {}
+    scp: bool = false
+    dump: Dump = Dump {}
+    dir: str = ""
+    masters: Map<str, str> = Map.new()
+    modes: Map<str, str> = Map.new()
+    maria: bool = false
+    export_wp: str = "wp_ssh_wp"
+}

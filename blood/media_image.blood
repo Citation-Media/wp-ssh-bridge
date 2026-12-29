@@ -1,0 +1,167 @@
+namespace bridge
+
+priv struct MediaStyle {
+    color: MediaColor = MediaColor {}
+    mark: Option<image.Image> = .None
+    silhouette: bool = false
+    scale: f64 = 0.4
+}
+
+priv fn media_logo(data: [u8], vector: bool) -> Option<image.Image> {
+    if !vector {
+        let .Ok(mark) = try image.decode(data, image.Caps { max_pixels: 40000000 }) else { return .None }
+        if mark.w == 0 || mark.h == 0 { return .None }
+        return .Some(move mark)
+    }
+    let .Ok(box) = try svg.probe_svg_viewport(data, 0, 0) else { return .None }
+    let w = box.width.to_f64()
+    let h = box.height.to_f64()
+    if w <= 0.0 || h <= 0.0 { return .None }
+    let factor = 1000.0 / std.f64.max(w, h)
+    let width = std.f64.max(1.0, w * factor).to_u64()
+    let height = std.f64.max(1.0, h * factor).to_u64()
+    let .Ok(mark) = try svg.render(data, width, height) else { return .None }
+    let i: u64 = 3
+    while i < mark.pixels.len() {
+        if mark.pixels[i] > 0 {
+            return .Some(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move mark.pixels })
+        }
+        i += 4
+    }
+    .None
+}
+
+priv fn media_cutout(mark: view image.Image) -> bool {
+    let stride = mark.w.to_u64() * 4
+    let end = mark.pixels.len()
+    mark.pixels[3] < 64 || mark.pixels[stride-1] < 64 ||
+        mark.pixels[end-stride+3] < 64 || mark.pixels[end-1] < 64
+}
+
+priv fn media_style(uploads: str, site: MediaSite) -> MediaStyle needs { std.sys.Fs } {
+    let color = MediaColor {}
+    for value in site.colors {
+        if media_color(value) is .Some(parsed) { color = parsed; break }
+    }
+    for logo in site.logos {
+        let .Some(file) = media_upload_path(logo) else { continue }
+        if !media_local_parent(uploads, file) { continue }
+        let .Ok(data) = try std.sys.Fs.read(std.path.join(uploads, file)) else { continue }
+        if media_logo(data, media_ext(file) == "svg") is .Some(mark) {
+            let silhouette = media_cutout(mark)
+            return MediaStyle { color, silhouette, mark: .Some(move mark) }
+        }
+    }
+    MediaStyle { color, mark: media_title(site.title), silhouette: true, scale: 0.5 }
+}
+
+priv fn media_background(c: MediaColor, picture: MediaPicture) -> MediaColor {
+    if picture.clear { return MediaColor { r: c.r, g: c.g, b: c.b, a: 36 } }
+    match picture.shade {
+        1 => media_mix(c, MediaColor { r: 0, g: 0, b: 0 }, 0.12),
+        3 => media_mix(c, MediaColor { r: 255, g: 255, b: 255 }, 0.12),
+        _ => c
+    }
+}
+
+priv fn media_palette(bg: MediaColor, clear: bool) -> Vec<MediaColor> {
+    let luma = 0.299 * bg.r.to_f64() + 0.587 * bg.g.to_f64() + 0.114 * bg.b.to_f64()
+    let ink = if luma > 160.0 { MediaColor { r: 31, g: 41, b: 55 } }
+        else { MediaColor { r: 255, g: 255, b: 255 } }
+    let colors: Vec<MediaColor> = []
+    for level in 0..32 {
+        let amount = level.to_f64() / 31.0
+        if clear {
+            let alpha = media_channel(255.0 * (0.14 + 0.56 * amount))
+            colors.push(MediaColor { r: bg.r, g: bg.g, b: bg.b, a: alpha })
+        } else {
+            colors.push(media_mix(bg, ink, 0.85 * amount))
+        }
+    }
+    colors
+}
+
+priv fn media_draw(mut pixels: Vec<u8>, p: MediaPicture, style: view MediaStyle, bg: MediaColor)
+    fails { image.Error } {
+    if p.width < 40 || p.height < 40 || (p.clear && !style.silhouette) { return }
+    let .Some(mark) = style.mark else { return }
+    let factor = std.f64.min(style.scale * p.width.to_f64() / mark.w.to_f64(),
+        style.scale * p.height.to_f64() / mark.h.to_f64())
+    let w = (factor * mark.w.to_f64()).to_u64()
+    let h = (factor * mark.h.to_f64()).to_u64()
+    if w == 0 || h == 0 { return }
+    let left = (p.width - w) / 2
+    let top = (p.height - h) / 2
+    let scaled = image.resize(mark, w.to_u32(), h.to_u32())?
+    let palette = media_palette(bg, p.clear)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            let a = scaled.pixels[i+3]
+            let c = if style.silhouette { palette[(a.to_u64() * 31 + 127) / 255] }
+            else {
+                let rgb = MediaColor { r: scaled.pixels[i], g: scaled.pixels[i+1], b: scaled.pixels[i+2] }
+                media_mix(bg, rgb, a.to_f64() / 255.0)
+            }
+            let dst = ((y + top) * p.width + left + x) * 4
+            pixels[dst] = c.r
+            pixels[dst+1] = c.g
+            pixels[dst+2] = c.b
+            pixels[dst+3] = c.a
+        }
+    }
+}
+
+// The GIF encoder accepts an exact palette only. A full-color logo can
+// exceed 256 colors after scaling. On that path retain the exact site
+// background and round the mark into a 6 × 7 × 6 color cube.
+priv fn media_gif_palette(mut pixels: Vec<u8>, bg: MediaColor) {
+    let i: u64 = 0
+    while i < pixels.len() {
+        if pixels[i] != bg.r || pixels[i+1] != bg.g || pixels[i+2] != bg.b {
+            pixels[i] = (((pixels[i].to_u64() + 25) / 51) * 51).to_u8()
+            let green = (pixels[i+1].to_u64() * 6 + 127) / 255
+            pixels[i+1] = ((green * 255 + 3) / 6).to_u8()
+            pixels[i+2] = (((pixels[i+2].to_u64() + 25) / 51) * 51).to_u8()
+        }
+        i += 4
+    }
+}
+
+priv fn media_encode(p: MediaPicture, style: view MediaStyle) -> Vec<u8> fails { image.Error } {
+    let c = style.color
+    let bytes: Vec<u8> = []
+    if p.ext == "svg" {
+        let fill = std.text.to_hex([c.r,c.g,c.b])
+        bytes.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${p.width}\" height=\"${p.height}\" viewBox=\"0 0 ${p.width} ${p.height}\"><rect width=\"100%\" height=\"100%\" fill=\"#$fill\" fill-opacity=\"0.14\"/></svg>")
+        return bytes
+    }
+    let bg = media_background(c, p)
+    let length = p.width * p.height * 4
+    bytes.resize_u8(length, 0)
+    bytes[0] = bg.r
+    bytes[1] = bg.g
+    bytes[2] = bg.b
+    bytes[3] = bg.a
+    let done: u64 = 4
+    while done < length {
+        let n = if done < length - done { done } else { length - done }
+        bytes.copy_within(done, 0, n)
+        done += n
+    }
+    media_draw(mut bytes, p, style, bg)?
+    let picture = image.Image { w: p.width.to_u32(), h: p.height.to_u32(), pixels: move bytes }
+    match p.ext {
+        "jpg" => image.jpeg_encode_420(picture, 80)?,
+        "gif" => {
+            if (try image.gif_encode(picture)) is .Ok(encoded) { return encoded }
+            media_gif_palette(mut picture.pixels, bg)
+            image.gif_encode(picture)?
+        },
+        "webp" => image.webp_encode(picture)?,
+        _ => {
+            if media_indexed_png(picture) is .Some(bytes) { return bytes }
+            image.png_encode(picture)?
+        }
+    }
+}

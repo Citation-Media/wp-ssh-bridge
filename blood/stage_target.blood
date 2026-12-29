@@ -1,0 +1,115 @@
+namespace bridge
+
+priv fn stage_target_json(output: str) -> StageTarget {
+    // WP-CLI may print notices before the first JSON document. Never
+    // trust an incomplete config as evidence that a database is owned.
+    for i in 0..output.len() {
+        if !(output.byte(i) is '[' | '{') { continue }
+        let stream = std.json.Cursor.new(output[i..output.len()])
+        let .Some(doc) = stream.next_doc() catch { std.json.Bad { .. } => continue } else { continue }
+        let target = StageTarget {}
+        let n: u64 = 0
+        loop {
+            let item = doc.index(n) catch {
+                std.json.Bad { found: .Missing, .. } => return target
+                std.json.Bad { .. } => return StageTarget {}
+            }
+            n += 1
+            let name = item.str_or("name", "") catch { std.json.Bad { .. } => return StageTarget {} }
+            let v = item.str_or("value", "") ?? ""
+            match name {
+                "table_prefix" => target.prefix = last_prefix(v)
+                "DB_NAME" => target.database = v
+                "DB_HOST" => target.host = v
+                _ => {}
+            }
+        }
+    }
+    StageTarget {}
+}
+
+priv fn stage_has_config(s: Session) -> bool needs { std.sys.Fs, std.sys.Env } {
+    std.sys.Fs.exists(std.path.join(local_root(s), "wp-config.php")) ?? false
+}
+
+priv fn stage_target(s: Session) -> StageTarget
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    if !stage_has_config(s) { return StageTarget {} }
+    let raw = local_wp(s, WPCommand {
+        side: "local", mode: "output", args: ["config", "list", "table_prefix", "DB_NAME", "DB_HOST", "--strict", "--format=json"]
+    }) ?? ""
+    stage_target_json(raw)
+}
+
+priv fn stage_previous_prefix(current: StageTarget, previous: StageTarget, cfg: Config) -> str fails { HostError } {
+    let name = value(cfg, "clone_db_name")
+    let host = value(cfg, "clone_db_host")
+    if !name.is_empty() && (current.database != name || !std.text.eq_fold(current.host, host)) {
+        fail HostError { message: "wp-config.php resolves the database to ${quoted(current.database)} on ${quoted(current.host)}, not the clone target ${quoted(name)} on ${quoted(host)}; another file or the environment defines the database constants, so the import would go elsewhere" }
+    }
+    if !previous.database.is_empty() && !previous.host.is_empty() &&
+        previous.database == current.database && std.text.eq_fold(previous.host, current.host) {
+        return previous.prefix.clone()
+    }
+    ""
+}
+
+priv fn stage_source_prefix(s: Session) -> str needs { std.sys.Fs } fails { HostError } {
+    let file = std.path.join(download_dir(s), "db-prefix")
+    let raw = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.Malformed { .. } => return ""
+        std.sys.IoError { kind, .. } => fail HostError { message: "read $file: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+    last_prefix(raw)
+}
+
+priv fn stage_local_prefix(s: Session) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    last_prefix(local_wp(s, WPCommand { side: "local", mode: "output", args: ["config", "get", "table_prefix"] }) ?? "")
+}
+
+priv fn stage_check_prefix(s: Session)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let remote = last_prefix(remote_wp(s, WPCommand { side: "remote", mode: "output", args: ["config", "get", "table_prefix"] }) ?? "")
+    if remote.is_empty() { return }
+    let local = stage_local_prefix(s)
+    if local.is_empty() || local == remote { return }
+    fail HostError { message: "fatal: the push target uses the table prefix $remote, but the local database uses $local; the push keeps the target's wp-config.php, so its WordPress would not see the pushed tables. Set $$table_prefix = '$local'; in the target's wp-config.php first, or push to a target that uses $local" }
+}
+
+priv fn stage_inventory(s: Session, move tables: Vec<str>) -> Inventory
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let info = Inventory { dump: move tables, previous: s.stage.previous.prefix.clone() }
+    if s.t.clone {
+        info.previous = stage_previous_prefix(stage_target(s), s.stage.previous, s.cfg)?
+        info.source = stage_source_prefix(s)?
+        if info.source.is_empty() { return info }
+    }
+    if info.dump.is_empty() { return info }
+    let output = local_wp(s, WPCommand {
+        side: "local", mode: "output",
+        args: ["db", "query", "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'", "--skip-column-names"]
+    }) catch {
+        HostError { message } => {
+            if s.t.clone { fail HostError { message: "list target database tables: $message" } }
+            return info
+        }
+    }
+    info.existing = stage_table_names(output)?
+    info.listed = true
+    info
+}
+
+priv fn stage_table_names(output: str) -> Vec<str> fails { HostError } {
+    let names: Vec<str> = []
+    for line in output.lines() {
+        let row = trim_space(line)
+        let end = row.find("\t") ?? row.len()
+        if end == 0 { continue }
+        // Process output decodes malformed UTF-8 lossily. Never use a
+        // potentially substituted identifier in a DROP or RENAME query.
+        if row[0..end].contains("�") { fail HostError { message: "invalid UTF-8 in database table name" } }
+        names.push(row[0..end].clone())
+    }
+    names
+}

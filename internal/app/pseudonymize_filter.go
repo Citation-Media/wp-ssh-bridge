@@ -74,7 +74,7 @@ type filterJob struct {
 
 var filterBuffers = sync.Pool{New: func() any { return make([]byte, 0, 64*1024) }}
 
-func newPseudonymizeFilter(spec pseudonymizeSpec, prefix string, dumps int) (*pseudonymizeFilter, error) {
+func newGoFilter(spec pseudonymizeSpec, prefix string, dumps int) (*pseudonymizeFilter, error) {
 	registry, err := newIdentityRegistry(spec.EmailDomain, spec.KeepUserIDs)
 	if err != nil {
 		return nil, err

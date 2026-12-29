@@ -1,0 +1,172 @@
+namespace bridge
+
+// Bare domains need exactly one replacement. Adding protocol variants too
+// could replace part of the destination a second time.
+priv fn configured_pairs(mut pairs: Vec<DomainReplacement>, a: SiteURL, b: SiteURL) {
+    if a.value.is_empty() || b.value.is_empty() { return }
+    let hosts = !a.host.is_empty() && !b.host.is_empty()
+    if !hosts || !a.base.is_empty() || !b.base.is_empty() {
+        pairs.push(DomainReplacement { old: a.value.clone(), new: b.value.clone() })
+        if !hosts { return }
+        for scheme in ["http", "https"] {
+            let new = if b.base.is_empty() { "$scheme://${b.host}" } else { b.base.clone() }
+            pairs.push(DomainReplacement { old: "$scheme://${a.host}", new })
+        }
+    }
+    pairs.push(DomainReplacement { old: a.host.clone(), new: b.host.clone() })
+}
+
+priv fn automatic_pairs(mut pairs: Vec<DomainReplacement>, a: SiteURL, b: SiteURL) -> bool {
+    if a.value.is_empty() || b.value.is_empty() { return true }
+    if a.base.is_empty() || b.base.is_empty() { return false }
+    // Preserve the port on the source, including for a bare-host match.
+    let part = a.base.strip_prefix("http://") ?? a.base.clone()
+    part = part.strip_prefix("https://") ?? part.clone()
+    pairs.push(DomainReplacement { old: a.value.clone(), new: b.value.clone() })
+    for scheme in ["http", "https"] {
+        pairs.push(DomainReplacement { old: "$scheme://$part", new: b.base.clone() })
+    }
+    pairs.push(DomainReplacement { old: part, new: site_url(b.base).host })
+    true
+}
+
+priv fn ordered_pairs(pairs: Vec<DomainReplacement>) -> Vec<DomainReplacement> {
+    let seen: Set<str> = Set.new()
+    let unique: Vec<DomainReplacement> = []
+    for pair in pairs {
+        if pair.old == pair.new || pair.old.is_empty() || pair.new.is_empty() { continue }
+        let key = "${pair.old}\0${pair.new}"
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        unique.push(pair.clone())
+    }
+    // Stable sort preserves explicit mapping order at equal lengths.
+    unique.sort_by { a, b => b.old.len().cmp(a.old.len()) }
+    unique
+}
+
+priv fn valid_push_prefix(prefix: str) -> bool {
+    if prefix.is_empty() { return false }
+    for i in 0..prefix.len() {
+        let c = prefix.byte(i)
+        if c != '_' && !std.text.is_ascii_alnum(c) { return false }
+    }
+    true
+}
+
+priv fn table_listed(output: str, table: str) -> bool {
+    for entry in output.replace("\r", ",").replace("\n", ",").split(",") {
+        if trim_space(entry) == table { return true }
+    }
+    false
+}
+
+
+priv fn quote_domain(domain: str) -> str {
+    let escaped = domain.replace("\\", "\\\\").replace("'", "\\'")
+    "'$escaped'"
+}
+
+priv fn url_pairs(mappings: Vec<DomainReplacement>, source: str, target: str, push: bool)
+    -> Vec<DomainReplacement> needs { Platform } fails { HostError } {
+    let a = site_url(source)
+    let b = site_url(target)
+    let pairs: Vec<DomainReplacement> = []
+    let covered = false
+    for mapping in mappings {
+        let old = site_url(trim_space(mapping.old))
+        let new = site_url(trim_space(mapping.new))
+        configured_pairs(mut pairs, old, new)
+        // For a pull, an explicit hostname mapping covering the two site
+        // roots preserves the protocol. A subdirectory still needs its URL.
+        if !push && a.root && b.root && old.base.is_empty() && new.base.is_empty() &&
+            std.text.eq_fold(a.host, old.host) && std.text.eq_fold(b.host, new.host) {
+            covered = true
+        }
+    }
+    if !covered && !automatic_pairs(mut pairs, a, b) {
+        let message = if push {
+            "Skipping automatic push URL replacement because the local or push target URL is invalid."
+        } else {
+            "Skipping automatic WordPress URL replacement because the old or new URL is invalid."
+        }
+        send("warning", message)?
+    }
+    pairs
+}
+
+// Some probes print diagnostics even on failure. Only the quiet lookups
+// use the normal WordPress output service.
+priv fn url_query(site: WordPressSite, args: Vec<str>) -> str needs { Platform } fails { HostError } {
+    let cmd = WPCommand { side: if site is .Local { "local" } else { "remote" }, mode: "output", args: args.clone() }
+    send("url-query", std.json.encode(cmd))?
+    property("wp-output")?
+}
+
+// Read the imported option rows before consulting WP_HOME or WP_SITEURL.
+// Runtime overrides can already point at the local development hostname.
+priv fn stored_site_url() -> str needs { Platform, WordPress } fails { HostError } {
+    let reply = WordPress.run(WPCommand {
+        side: "local", mode: "output", args: ["config", "get", "table_prefix"]
+    }) ?? ""
+    let prefix = last_prefix(reply)
+    if !prefix.is_empty() {
+        let query = "SELECT option_value FROM `${prefix}options` WHERE option_name IN ('home', 'siteurl') ORDER BY option_name = 'siteurl'"
+        let rows = WordPress.run(WPCommand {
+            side: "local", mode: "output", args: ["db", "query", query, "--skip-column-names"]
+        }) ?? ""
+        for line in rows.lines() {
+            let url = trim_space(line)
+            if !site_url(url).base.is_empty() { return url }
+        }
+    }
+    let home = url_query(.Local, ["option", "get", "home"])?
+    let site = url_query(.Local, ["option", "get", "siteurl"])?
+    if home.is_empty() { site } else { home }
+}
+
+priv fn replace_urls(site: WordPressSite, pair: DomainReplacement, blog: str)
+    needs { WordPress } fails { HostError } {
+    let args: Vec<str> = []
+    if !blog.is_empty() { args.push("--url=$blog") }
+    for arg in ["search-replace", pair.old.clone(), pair.new.clone(), "--all-tables-with-prefix", "--precise", "--skip-columns=guid", "--no-report"] {
+        args.push(arg.clone())
+    }
+    let title = "Replacing push target URLs"
+    let done = "Push target URL replacement finished"
+    if site is .Local {
+        title = "Replacing WordPress URLs"
+        if !blog.is_empty() { title.push(" for $blog") }
+        let source = if blog.is_empty() { pair.old.clone() } else { blog.clone() }
+        let host = site_url(source).host
+        let label = if host.is_empty() { trim_space(source) } else { host }
+        done = "WordPress URL replacement finished ($label)"
+    }
+    title.push(": ${pair.old} -> ${pair.new}")
+    let _ = WordPress.run(WPCommand { side: if site is .Local { "local" } else { "remote" }, mode: "filtered", args, title, done })?
+}
+
+priv fn update_network(site: WordPressSite, pair: DomainReplacement)
+    needs { Platform, WordPress } fails { HostError } {
+    let old = site_url(pair.old).host
+    let new = site_url(pair.new).host
+    if old.is_empty() || new.is_empty() || old == new { return }
+    let prefix = trim_space(url_query(site, ["db", "prefix"])?)
+    if !valid_push_prefix(prefix) { return }
+    for suffix in ["site", "blogs"] {
+        let table = "$prefix$suffix"
+        let args: Vec<str> = ["db", "tables", "--all-tables-with-prefix", "--format=csv"]
+        let tables = if site is .Local {
+            WordPress.run(WPCommand { side: "local", mode: "output", args }) ?? ""
+        } else { url_query(site, args)? }
+        if !table_listed(tables, table) { continue }
+        let query = "UPDATE `$table` SET domain = ${quote_domain(new)} WHERE domain = ${quote_domain(old)}"
+        let label = if site is .Local { "WordPress" } else { "push target" }
+        let done = if site is .Local { "WordPress" } else { "Push target" }
+        let _ = WordPress.run(WPCommand {
+            side: if site is .Local { "local" } else { "remote" }, mode: "filtered", args: ["db", "query", query],
+            title: "Replacing $label multisite domains in $table",
+            done: "$done multisite domains replaced in $table",
+        })?
+    }
+}

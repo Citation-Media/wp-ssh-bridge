@@ -1,0 +1,62 @@
+namespace bridge
+
+test "file pull rules respect clone, privacy and ordered custom plugin entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = local_test_session(Runtime { root: "/project", mode: "standalone" })?
+        s.cfg.values.insert("plugin_remove_file", "blocked.txt")
+        std.sys.write_text("/project/blocked.txt", "last-plugin/main.php\nsingle.php # other\n")?
+        let rules = pull_sync_rules(s)?
+        assert rules.contains("wp-config.php") && rules.contains("wp-config.php.*") && rules.contains(".env")
+        assert rules.contains("wp-content/uploads/") && rules.contains("*.sql.*")
+        assert rules.contains("wp-content/uploads/sites/*/gravity_forms/")
+        assert rules[rules.len()-4] == "wp-content/plugins/last-plugin/"
+        assert rules[rules.len()-1] == "wp-content/plugins/single.php"
+        s.cfg.values.insert("clone_images", "true")
+        assert !pull_sync_rules(s)?.contains("wp-content/uploads/")
+        std.sys.write_text("/project/blocked.txt", "../invalid")?
+        assert (try pull_sync_rules(s)).is_err()
+        s.t.clone = true
+        s.cfg.values.insert("skip_pseudonymize", "true")
+        let clone = pull_sync_rules(s)?
+        assert clone.contains("wp-config-ddev.php") && !clone.contains("wp-config.php")
+        assert !clone.contains("*.sql") && !clone.contains("wp-content/uploads/")
+    }
+}
+
+test "file sync routes preserve argument boundaries and never delete uploads in the second pass" {
+    let route = SyncRoutes { transport: "ssh -p 22", address: "user@host", remote: "/remote", local: "/a site" }
+    let push = push_sync_info(default_config(), true)
+    assert push.excludes.contains(".maintenance") && push.protect.contains("wp-content/uploads/")
+    let plan = file_plan(push, true, false, false, false)
+    let list = sync_rsync_args(plan, "/a list", route)
+    assert list == ["rsync", "-az", "--safe-links", "--from0", "--files-from=/a list", "-e", "ssh -p 22", "/a site/", "user@host:/remote/"]
+    let pull = FilePlan { push: false, uploads: false, args: ["-az", "--delete"] }
+    assert sync_rsync_args(pull, "", route) == ["rsync", "-az", "--delete", "-e", "ssh -p 22", "user@host:/remote/", "/a site/"]
+}
+
+test "clone cleanup preserves project state and never follows symlinks into protected trees" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/user")
+        std.sys.Fs.make_dir_all("/home/user")?
+        std.sys.Fs.make_dir_all("/site/stale")?
+        std.sys.Fs.make_dir_all("/site/.git")?
+        std.sys.write_text("/home/user/kept", "outside")?
+        std.sys.write_text("/site/.git/HEAD", "kept")?
+        std.sys.write_text("/site/.wp-ssh.yaml", "kept")?
+        std.sys.write_text("/site/bridge", "kept")?
+        std.sys.write_text("/site/stale/file", "old")?
+        std.sys.Fs.symlink("/home/user", "/site/linked")?
+        let keep = clone_keep("/site/bridge")
+        assert (try clean_destination("/")).is_err()
+        assert (try clean_destination("/home/user")).is_err()
+        assert (try clean_destination("/site/linked")).is_err()
+        clean_contents("/site", keep)?
+        assert std.sys.Fs.exists("/site/.git/HEAD")?
+        assert std.sys.Fs.exists("/site/.wp-ssh.yaml")?
+        assert std.sys.Fs.exists("/site/bridge")?
+        assert !std.sys.Fs.exists("/site/stale")?
+        assert !std.sys.Fs.exists("/site/linked")?
+        assert std.sys.Fs.read_text("/home/user/kept")? == "outside"
+    }
+}

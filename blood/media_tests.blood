@@ -1,0 +1,220 @@
+namespace bridge
+
+test "uploaded paths are local media files" {
+    assert media_ext("sites/2/photo.JPG") == "jpg"
+    assert (media_upload_path("sites/2/photo.JPG") ?? "") == "sites/2/photo.JPG"
+    for path in ["../secret.png", "/etc/logo.png", "plugin.php", "a.png\nb.jpg", "a\\b.png", ""] {
+        assert media_upload_path(path).is_none()
+    }
+}
+
+test "upload cleanup keeps real files and unrelated symlinks" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("media-test")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let uploads = temp.join("wp-content/uploads")?
+        let generated = std.path.join(uploads, MEDIA_GENERATED)
+        std.sys.Fs.make_dir_all(generated)?
+        std.sys.Fs.make_dir_all("$uploads/2026/01")?
+        std.sys.write_text("$generated/a.png", "placeholder")?
+        std.sys.write_text("$uploads/other.jpg", "real")?
+        std.sys.Fs.symlink("../../wp-ssh-bridge/a.png", "$uploads/2026/01/a.png")?
+        std.sys.Fs.symlink("other.jpg", "$uploads/link.jpg")?
+        assert placeholders_exist(root)
+        let real = real_uploads(root)?
+        assert real.len() == 2 && real[0] == "wp-content/uploads/link.jpg"
+        remove_placeholders(uploads)?
+        assert !placeholders_exist(root)
+        assert !media_exists("$uploads/2026/01/a.png")
+        assert media_exists("$uploads/link.jpg")
+        assert std.sys.Fs.read_text("$uploads/other.jpg")? == "real"
+    }
+}
+
+test "decode the final report and group WordPress renditions" {
+    let raw = "Notice\nwp-ssh-bridge:{\"images\":[[\"2026/01/photo-300x200.jpg\",301,199,false]],\"copies\":[],\"sites\":[]}\n"
+    let r = media_report(raw)?
+    let (path, w, h, clear) = r.images[0]
+    let small = media_picture(path,w,h,clear)
+    let large = media_picture("2026/01/photo-scaled.jpg",6000,4000,false)
+    assert large.width == 2550 && large.height == 1700
+    assert media_name(small) == "300x200-${large.shade}.jpg"
+    assert media_stem("sites/2/pic-120x90@2x.png.webp") == "pic"
+    assert media_name(media_picture("sites/2/test.gif",400,300,true)) == "site-2-400x300-clear.png"
+    assert media_picture("x.JPEG",0,0,false).width == 1200
+    assert media_picture("x.AVIF",0,0,false).ext == "png"
+}
+
+test "WordPress theme colors support hexadecimal, RGB and HSL" {
+    let teal = MediaColor { r: 11, g: 110, b: 110 }
+    for value in ["#0b6e6e", "#0b6e6e80", "rgb(11, 110, 110)", "rgba(11,110,110,0.5)"] {
+        assert (media_color(value) ?? MediaColor {}) == teal
+    }
+    assert (media_color("FFF") ?? MediaColor {}) == MediaColor { r: 255, g: 255, b: 255 }
+    assert (media_color("hsl(0, 100%, 50%)") ?? MediaColor {}) == MediaColor { r: 255, g: 0, b: 0 }
+    assert (media_color("hsl(120deg 100% 25% / 1)") ?? MediaColor {}) == MediaColor { r: 0, g: 128, b: 0 }
+    for v in ["", "var(--primary)", "oklch(0.5 0.1 200)", "#12345", "red"] {
+        assert media_color(v).is_none()
+    }
+}
+
+test "site title fallback uses accented glyphs and limits length" {
+    assert media_title("    ").is_none()
+    assert media_title_text("Müller   & Söhne").len() == 14
+    let long = media_title_text(std.text.repeat("ü", 41))
+    assert long.len() == 40 && long[39] == 8230
+    let .Some(mark) = media_title("I") else { assert false; return }
+    assert mark.pixels[((mark.h.to_u64()/2) * mark.w.to_u64() + mark.w.to_u64()/2) * 4 + 3] > 128
+    assert media_title("Müller & Söhne").is_some()
+}
+
+test "rasterize a visible SVG and reject unusable logo candidates" {
+    let logo: [u8] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 50\"><circle cx=\"50\" cy=\"25\" r=\"20\" fill=\"#c00\"/></svg>"
+    let .Some(mark) = media_logo(logo, true) else { assert false; return }
+    assert mark.w == 1000 && mark.h == 500 && media_cutout(mark)
+    assert media_logo("no png", false).is_none()
+    assert media_logo("no svg", true).is_none()
+    assert media_logo("<svg viewBox=\"0 0 10 10\"/>", true).is_none()
+}
+
+test "opaque and transparent media retain format, colors and center mark" {
+    provide { std.sys.Host } {
+        let style = media_style(".", MediaSite { title: "I", colors: ["#c00000"] })
+        for name in ["a.jpg", "a.png", "a.webp", "a.gif", "a.avif"] {
+            let p = media_picture(name, 100, 80, name == "a.png")
+            let bytes = media_encode(p, style)?
+            let picture = image.decode(bytes, image.Caps { max_pixels: 8000 })?
+            assert picture.w == 100 && picture.h == 80
+            let center: u64 = (41 * 100 + 50)*4
+            assert picture.pixels[0] > picture.pixels[1]
+            assert (picture.pixels[3] < 128) == p.clear
+            assert picture.pixels[center+1] > picture.pixels[1] || picture.pixels[center+3] > picture.pixels[3]
+        }
+    }
+}
+
+test "repeated pulls share generated files and preserve real uploads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("media-fixture")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let uploads = temp.join("wp-content/uploads")?
+        std.sys.Fs.make_dir_all("$uploads/2026/01")?
+        std.sys.write_text("$uploads/2026/01/mine.jpg", "mine")?
+        let pixels: Vec<u8> = std.Vec.filled(60 * 20 * 4, 0)
+        for x in 10..50 { pixels[(600 + x) * 4 + 3] = 255 }
+        let logo = image.png_encode(image.Image { w: 60, h: 20, pixels })?
+        std.sys.Fs.write("$uploads/2026/01/logo.png", logo)?
+        std.sys.Fs.symlink(root, "$uploads/outside")?
+        let report = media_report(r#"wp-ssh-bridge:{"images":[["2026/01/photo.jpg",300,169,false],["photo-300x170.jpg",300,170,false],["2026/02/cut out.png",400,300,true],["sites/2/a.webp",240,180,false],["sites/9/a.webp",240,180,false],["large.svg",0,0,false],["2026/01/mine.jpg",10,10,false],["../../wp-config.png",10,10,false],["outside/x.jpg",10,10,false],["x.php",10,10,false]],"copies":[],"sites":[{"directory":"","logos":["2026/01/logo.png"],"colors":["var(--primary)","0b6e6e"],"title":"Site"},{"directory":"sites/2/","logos":[],"colors":["c00000"],"title":"I"}]}"#)?
+        for _ in 0..2 {
+            remove_placeholders(uploads)?
+            assert media_link(uploads, report)? == 6
+            assert std.sys.Fs.list("$uploads/wp-ssh-bridge")?.len() == 5
+            assert real_uploads(root)?.len() == 3
+        }
+        for name in ["2026/01/photo.jpg", "2026/02/cut out.png", "sites/2/a.webp", "sites/9/a.webp"] {
+            let path = "$uploads/$name"
+            assert !std.path.is_abs(std.sys.Fs.read_link(path)?)
+            let bytes = std.sys.Fs.read(path)?
+            let picture = image.decode(bytes, image.Caps { max_pixels: 120000 })?
+            let center = ((picture.h.to_u64()/2 + 1) * picture.w.to_u64() + picture.w.to_u64()/2) * 4
+            assert (picture.pixels[0] > picture.pixels[1]) == name.starts_with("sites/2/")
+            assert (picture.pixels[3] < 128) == name.ends_with("png")
+            assert picture.pixels[center+1] != picture.pixels[1] || picture.pixels[center+3] != picture.pixels[3]
+        }
+        assert std.sys.Fs.read_text("$uploads/large.svg")?.contains("<svg")
+        assert std.sys.Fs.read_text("$uploads/2026/01/mine.jpg")? == "mine"
+        assert !media_exists("$root/x.jpg")
+        remove_placeholders(uploads)?
+        assert !media_exists("$uploads/2026/01/photo.jpg")
+    }
+}
+
+test "missing and malformed reports do not trigger cleanup" {
+    assert (try media_report("Notice: media unavailable")).is_err()
+    assert (try media_report("wp-ssh-bridge:{")).is_err()
+    assert (try media_report("wp-ssh-bridge:{} trailing noise")).is_err()
+    assert (try media_report("wp-ssh-bridge:{\"images\":[[\"abc.png\",1,2,\"no\"]]}")).is_err()
+}
+
+test "opaque logo uses its own color except on transparent images" {
+    let source = image.Image { w: 1, h: 1, pixels: [0, 0, 255, 255] }
+    assert !media_cutout(source)
+    let style = MediaStyle { mark: .Some(source), color: MediaColor { r: 255, g: 0, b: 0 } }
+    for clear in [true, false] {
+        let p = media_picture("logo.png", 50, 50, clear)
+        let bytes = media_encode(p, style)?
+        let image = image.decode(bytes, image.Caps { max_pixels: 2500 })?
+        let center: u64 = ((25 * 50) + 25) * 4
+        assert (image.pixels[center+2] == 255) == !clear
+        assert (image.pixels[center+3] == 36) == clear
+    }
+}
+
+test "the remote media script excludes private folders and quotes tar names" {
+    let code = media_script()
+    assert code.starts_with(r#"$private = array("#)
+    assert !code.contains("<?php")
+    for directory in private_upload_directories() { assert code.contains(directory) }
+    let pack = media_pack("/path with spaces", [shell_word("./it's a logo.png"), shell_word("./-flag.png")])
+    assert pack.contains("cd '/path with spaces/wp-content/uploads'")
+    assert pack.contains(shell_word("./it's a logo.png"))
+    assert pack.contains("./-flag.png")
+    assert pack.contains(r#"tar -czhf - "$@""#)
+}
+
+test "full-color logos exceeding the GIF palette still render" {
+    let pixels: Vec<u8> = []
+    for y in 0..32 {
+        for x in 0..32 {
+            pixels.push((x * 8).to_u8())
+            pixels.push((y * 8).to_u8())
+            pixels.push(40)
+            pixels.push(255)
+        }
+    }
+    let source = image.Image { w: 32, h: 32, pixels }
+    let style = MediaStyle { mark: .Some(source) }
+    let picture = media_picture("logo.gif", 80, 80, false)
+    let bytes = media_encode(picture, style)?
+    let rendered = image.decode(bytes, image.Caps { max_pixels: 6400 })?
+    let bg = media_background(style.color, picture)
+    assert rendered.pixels[0] == bg.r && rendered.pixels[1] == bg.g && rendered.pixels[2] == bg.b
+    assert rendered.pixels[(40 * 80 + 40) * 4 + 2] == 51
+}
+
+test "indexed PNG places the site color first and preserves transparency" {
+    let style = MediaStyle { color: MediaColor { r: 12, g: 34, b: 56 }, silhouette: true, mark: media_title("I") }
+    for clear in [true, false] {
+        let p = media_picture("photo.png", 100, 80, clear)
+        let bg = media_background(style.color, p)
+        let bytes = media_encode(p, style)?
+        assert bytes[25] == 3
+        assert bytes[37] == 'P' && bytes[38] == 'L' && bytes[39] == 'T' && bytes[40] == 'E'
+        assert bytes[41] == bg.r && bytes[42] == bg.g && bytes[43] == bg.b
+        let image = image.decode(bytes, image.Caps { max_pixels: 8000 })?
+        assert image.pixels[3] == bg.a
+        let center: u64 = (40 * 100 + 50) * 4
+        if clear { assert image.pixels[center+3] > bg.a }
+        else { assert image.pixels[center] != bg.r }
+    }
+}
+
+test "PNG supports exactly 256 colors and switches to true color without loss" {
+    let pixels: Vec<u8> = []
+    for i in 0..256 {
+        pixels.push(i.to_u8())
+        pixels.push_bytes([1, 2, 255])
+    }
+    let logo = image.Image { w: 16, h: 16, pixels }
+    assert media_indexed_png(logo).is_some()
+    let style = MediaStyle { mark: .Some(logo), color: MediaColor { r: 4, g: 97, b: 135 } }
+    let p = media_picture("logo.png", 40, 40, false)
+    let bytes = media_encode(p, style)?
+    assert bytes[25] == 2 || bytes[25] == 6
+    let rendered = image.decode(bytes, image.Caps { max_pixels: 1600 })?
+    let center: u64 = (20 * 40 + 20) * 4
+    assert rendered.pixels[center] == 136 && rendered.pixels[center+1] == 1
+}
