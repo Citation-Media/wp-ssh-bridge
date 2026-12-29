@@ -9,12 +9,19 @@ description: Pull a live WordPress database into Docker-based wp-env over SSH, k
 
 The [`@wordpress/env` command reference](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-env/) covers starting, resetting and inspecting environments and running commands inside them. It has no built-in remote site `pull` or `push` command. You can script an import with WP-CLI, including any URL replacements and data cleanup your project needs.
 
-| Development task | What wp-env provides | What WP SSH Bridge adds |
+## Feature checklist for a plugin checkout
+
+| Can I… | wp-env alone | wp-env with WP SSH Bridge |
 | --- | --- | --- |
-| Test a plugin against different WordPress versions | Choose the core source and mount your checkout with `.wp-env.json`. | Nothing required for a clean test. |
-| Reproduce a bug from a live site | Run WP-CLI in the local environment and import your own fixture. | Fetch the database via SSH, filter supported personal data and replace source URLs. |
-| Refresh files while editing a theme | Mount your local theme into WordPress. | Exclude declared mounts from file sync and warn about skipped paths. |
-| Send changes upstream | Use your project’s release process. | The bridge refuses `push` and `clone` inside wp-env. |
+| Test a fresh WordPress version? | **Yes.** Configure the core source and mount your checkout. | **Same setup.** No pull required. |
+| Pull a live database over SSH? | **Scripted.** Obtain a dump and import it through WP-CLI. | **Yes.** The bridge handles the remote export and local import. |
+| Avoid downloading media? | **Yes.** A clean install has no production uploads. You decide what to import. | **Yes.** `pull --skip-files` brings in the database alone. |
+| Test layouts without original images? | **Manual.** Supply fixtures for the relevant attachments. | **Default with file sync.** Placeholders fill missing images. For a mounted uploads directory, prefer `--skip-files`. |
+| Get original files? | **Manual.** Mount or copy them into the environment. | **Opt in.** `--clone-images` includes uploads. Declared mounts stay excluded. |
+| Filter customer data on download? | **Scripted.** Add a filter or prepare a scrubbed fixture. | **Default.** Pseudonymize supported WordPress, WooCommerce and EDD records in the stream. |
+| Keep my plugin checkout? | **Yes.** Mount the local directory. | **Yes.** The bridge skips declared mount paths during sync. |
+| Disable production integrations? | **Manual.** Use WP-CLI or a lifecycle script. | **Depends on mounts.** Automatic removal is skipped when mounts are declared. |
+| Push or migrate the whole site? | **No built-in remote sync.** Use your release process. | **No.** The bridge refuses `push` and `clone` in wp-env. |
 
 **Use the Docker runtime for this integration.** The bridge needs `wp-env run cli wp` to reach the correct database. The Playground and PHP runtimes use SQLite and lack `wp-env run`. They remain useful for quick, independent tests.
 
@@ -32,14 +39,24 @@ wp-ssh-bridge pull --skip-files
 
 During setup, enter the SSH destination and remote WordPress directory. On subsequent pulls you can skip `init`. If the CLI cannot find WordPress, [check the runtime and project root](/docs/troubleshooting#wp-env). The bridge reads the installation path and URL from `wp-env status --json` and keeps wp-env’s database credentials in place. Check your [local login settings](/docs/pseudonymization#log-in-after-a-pull) before sharing the environment.
 
-Check that your development plugin is active and look for references to the original host. Replace `example.com` with the source domain. The second command reports matches without changing them.
+Keep mail and external jobs isolated before loading the imported site. Check that your development plugin is active and look for references to the original host. Replace `example.com` with the source domain. The second command reports matches without changing them.
 
 ```bash
-npx wp-env run cli wp plugin list
-npx wp-env run cli wp search-replace example.com x --dry-run --all-tables-with-prefix --skip-columns=guid --report-changed-only
+npx wp-env run cli wp plugin list --skip-plugins --skip-themes
+npx wp-env run cli wp search-replace example.com x --skip-plugins --skip-themes --dry-run --all-tables-with-prefix --skip-columns=guid --report-changed-only
 ```
 
-Open an affected post and reproduce the bug. Once you understand it, turn the smallest failing example into a fixture so the next test can run without production access.
+## What if the import activated a production plugin?
+
+An imported database carries the active plugin list. With mounts declared, the bridge avoids automated plugin deletion to protect your source files. Before opening the site, look for active production integrations in the list above. If WP Mail SMTP is installed, for example, you can deactivate it locally.
+
+```bash
+npx wp-env run cli wp plugin deactivate wp-mail-smtp --skip-plugins --skip-themes
+```
+
+This keeps the files available for inspection. Check again after each database refresh. See [media and plugin choices](/docs/guides/wordpress-media) for the difference between deactivation and a persistent block.
+
+Now open an affected post and reproduce the bug. Turn the smallest failing example into a fixture so the next test can run without production access.
 
 ## Why does the bridge refuse to push from wp-env?
 

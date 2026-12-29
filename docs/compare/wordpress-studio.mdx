@@ -13,16 +13,30 @@ Both tools can pull and push over SSH. The deciding question is what you want to
 
 For example, an agency building a restaurant site could start with a Blueprint, ask Studio Code to build the menu and booking pages, then share a preview for feedback. Studio covers that whole process. WP SSH Bridge assumes you already have a source site or a database to work with.
 
-## WordPress cloning and SSH sync compared
+## Feature checklist for WordPress over SSH
 
-| Task | WordPress Studio | WP SSH Bridge |
+This comparison covers [Studio’s SSH provider (beta)](https://wordpress.studio/docs/sync/) on a self-managed host and a direct [WP SSH Bridge pull](/docs/commands/pull). Studio has other choices on WordPress.com and Pressable. “Manual” means the documented transfer needs another step or script.
+
+| Can I… | WordPress Studio over SSH | WP SSH Bridge |
 | --- | --- | --- |
-| Start from an existing site | [Import a backup](https://wordpress.studio/docs/import-export/) or pull a connected site into Studio. | Pull into an existing DDEV, Docker-based wp-env or standalone project. |
-| Refresh part of a site | Over SSH, pull the whole site, files only, or content and settings only. | Choose files or database only, use image placeholders by default, or include original uploads. |
-| Publish changes | Select specific files in the SSH publishing dialog. Preview the transfer target with `studio push --dry-run`. | Push files or a database from DDEV or standalone. A guard blocks pseudonymized database pushes by default. |
-| Copy a multisite network | Studio’s SSH connection can work on the main site directly. Network push and pull are unavailable over SSH. | Rewrite network domains and serialized URLs during a pull, or migrate the network with its original accounts. |
+| Pull a database without media? | **Yes.** Select **Content and settings only**. | **Yes.** Use `pull --skip-files`. |
+| Pull code and leave uploads behind? | **Limited.** Files only includes files as a group. SSH pull has no individual file picker. | **Yes.** A default pull skips the bulk of uploads. Add `--skip-db` for files only. |
+| Keep image proportions without the full library? | **Manual.** Supply your own test images. | **Built in.** [Placeholders](/docs/commands/pull#placeholder-images) fill gaps alongside real logos, icons and small assets. |
+| Download original uploads? | **Yes.** Choose **Entire site** or **Files only**. | **Opt in.** Add `--clone-images`. |
+| Replace customer data during download? | **Separate step.** The SSH pull options describe content selection, with no field-level filter. | **Default.** Filter supported records before writing the local SQL file. Add rules for custom fields. |
+| Keep selected production plugins out of local copies? | **Manual.** Manage plugins on the local site. | **Configurable.** A pull excludes blocked directories and removes installed matches where cleanup is allowed. |
+| Start from an archive? | **Yes.** [Import a backup](https://wordpress.studio/docs/import-export/) into Studio. | **Separate import.** Restore it locally, then [preview pseudonymization](/docs/commands/pseudonymize). |
+| Publish just one theme file? | **Yes.** Pick individual files in the SSH publishing dialog. | **Tree sync.** `push --skip-db` sends the configured file tree. Review deletions first. |
+| Copy a multisite network? | **No network transfer over SSH.** You can work on the main site directly. | **Yes.** Configure domain mappings for the network. |
+| Use a local environment I already have? | **Studio sites.** Import into Studio and use its development tools. | **Yes.** Pull directly into DDEV, Docker-based wp-env or standalone. For Lando, import a filtered dump separately. |
 
-Studio’s [SSH provider is in beta](https://wordpress.studio/docs/sync/). It works with self-managed servers too. If you already work in Studio and need a single-site refresh, try `studio pull --dry-run` on the connected site to see which copy would be replaced.
+For a connected single site, `studio pull --dry-run` previews which copy would be replaced. If your work starts and ends inside Studio, that may be the shortest route.
+
+## What if my debugger is already set up in Lando?
+
+Keep your checkout and PHP configuration. For a bug tied to a customer’s purchase history, the useful part of production is the database. Export it into a private directory with `--skip-files --skip-import`, then let Lando import the filtered SQL. You handle the local URLs, login and plugin state yourself.
+
+[Follow the Lando debugging walkthrough](/docs/guides/lando) for the exact commands. If the bug involves a layout or a thumbnail, [check which files you need](/docs/guides/wordpress-media) before starting a full sync.
 
 ## Same store, two different kinds of clone
 

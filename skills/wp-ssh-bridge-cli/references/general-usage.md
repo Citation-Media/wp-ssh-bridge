@@ -30,6 +30,12 @@ wp-ssh-bridge push --silent
 
 Pull replaces the local database and syncs files from the pull source. Push overwrites the configured remote target database and syncs local files to that target.
 
+## Lando and manual imports
+
+Lando has no native integration. When a project must keep its own runtime, run `wp-ssh-bridge pull --integration standalone --silent --destination HOST --remote-path PATH --skip-files --skip-import` from a new private directory outside the checkout and web root. Check the filtering report and `gzip -t .wp-ssh/.downloads/db.sql.gz`. A skipped file sync can still run plugin cleanup in the working directory. Keep the dump private and delete it after use.
+
+Verify the local database, prefix and backup before importing with Lando. Isolate mail, jobs and external services. The manual import needs its own URL replacement, plugin review and local login setup. See [the Lando walkthrough](https://wp-ssh-bridge.citation.media/docs/guides/lando).
+
 ## Required Values
 
 Pull needs:

@@ -30,6 +30,8 @@ By default the database streams over SSH through the [pseudonymization filter](/
       --remote-path /home/example/public_html
     ```
 
+    Already running WordPress in Lando? [Fetch a filtered database and import it through Lando](/docs/guides/lando) from a separate directory.
+
     The local WordPress root defaults to the project directory. Set `local_wp_path` when WordPress lives in a subdirectory such as `web` or `public`.
 
     Set `local_url` to your development address, for example `http://localhost:8888` for MAMP. This tells the CLI where to point the imported site and enables the [default login](/docs/pseudonymization#log-in-after-a-pull) after a pseudonymized import. Set `local_admin: none` for a shared site.
@@ -181,6 +183,8 @@ uploads/wp-personal-data-exports/  WordPress privacy exports
 In DDEV mode, the file sync leaves `wp-config.php` out. The CLI reads the source's file over SSH and writes only the sanitised result: database settings are removed, and the values of salts and of constants, variables, and array keys named like secrets, such as `*_KEY`, `*_SECRET`, `*_PASS`, or `*_TOKEN`, are replaced. The database password does not reach a file on your machine, even if the sync fails. The file is code, so this cannot be complete: a secret under a neutral name, or in a file it includes, stays. In standalone and wp-env mode the file is preserved, because the local one already carries working database credentials. Every pull except a clone also leaves out copies such as `wp-config.php.bak` and `.env`, and keeps your local ones.
 
 ## Placeholder images
+
+[Compare database-only, placeholder and original-media pulls](/docs/guides/wordpress-media) before choosing a file sync.
 
 Without `--clone-images`, the database refers to images your local copy does not have. So that layouts still hold together, the pull puts a stand-in under the name of every image it leaves out. The database stays exactly as it was pulled.
 

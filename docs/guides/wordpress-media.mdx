@@ -1,0 +1,57 @@
+---
+title: Pull WordPress without downloading every upload
+description: Choose a database-only pull, local image placeholders or original WordPress uploads. Learn when to keep plugin files and how to reduce side effects.
+sidebar:
+  label: Media and plugin choices
+---
+
+You have a checkout bug, a product grid with uneven cards and a broken image crop. All three tickets refer to the same WooCommerce site. Only the crop requires the original photograph.
+
+## Which files does a WordPress pull need?
+
+These are direct WP SSH Bridge commands for a [configured project](/docs/quickstart) using the default settings. Back up the destination first. A file sync can delete local files, and an import can replace local tables. Keep uncommitted work and local-only assets out of the sync target.
+
+| What you are testing | Command | What arrives |
+| --- | --- | --- |
+| Prices, orders or post content on an existing checkout | `wp-ssh-bridge pull --skip-files` | Filtered database. No media downloads or generated placeholders. |
+| Layout, responsive cards or a page builder | `wp-ssh-bridge pull` | Database and site files, selected real assets and lightweight stand-ins for missing images. |
+| Missing-image fallback behavior | `wp-ssh-bridge pull --skip-placeholders` | Normal file sync without generated stand-ins. Existing originals can still display. |
+| Image crops, compression, PDFs or downloads | `wp-ssh-bridge pull --clone-images` | Database, site files and original uploads. Check access to private files first. |
+| New code and original assets with the current local database | `wp-ssh-bridge pull --skip-db --clone-images` | A full file sync including uploads. Your database stays in place. |
+
+`--clone-images` includes the uploads directory. It does **not** limit the sync to images. If you only need one original to reproduce a crop, copy that approved file to a separate test directory and use it as a fixture. A database filter cannot remove personal details from a PDF or a photo.
+
+## Why do I see thumbnails after a database-only pull?
+
+WordPress stores attachment records, paths and dimensions in the database. The image bytes live separately. A database-only import can therefore list an attachment whose file is missing, display an older local copy or reference a remote CDN. Check the URL and the actual file before trusting a visual test.
+
+A default pull with files uses [image placeholders](/docs/commands/pull#placeholder-images) to preserve proportions. It keeps existing local originals and fills gaps with links to shared images. Logos, site icons and selected small assets come through as real files. That is useful for spotting a tall product card. To judge the focal point of a portrait or the quality of a WebP conversion, use the original.
+
+## Can I disable one plugin and keep the code?
+
+Yes. For a one-off test, deactivate the plugin with WP-CLI. In a DDEV project, for example, check the installed slug and turn off WP Mail SMTP locally if present.
+
+```bash
+ddev wp plugin list --fields=name,status
+ddev wp plugin deactivate wp-mail-smtp
+```
+
+This preserves the plugin files. A later database import can restore the production activation state. Use [the Lando workflow](/docs/guides/lando) for a separate database import into an existing checkout.
+
+## Can I exclude a plugin on every development pull?
+
+For a disposable copy, add a project block to prevent a production-only integration from returning. Check `wp-ssh-bridge plugins blocked` first. If your project already has a `plugin_remove_file`, keep it and skip the first command below. Replace `shop-fulfillment` with the installed plugin slug.
+
+```bash
+wp-ssh-bridge config set plugin_remove_file .wp-ssh-plugins.txt
+wp-ssh-bridge plugins block shop-fulfillment
+wp-ssh-bridge plugins blocked
+```
+
+The edit takes effect on the next pull. The bridge excludes blocked plugin directories from file sync, deactivates active matches and **deletes their local files** during cleanup. Even `--skip-files` can run that cleanup. Unblocking a project entry does not restore deleted files.
+
+- For a working tree you need to preserve, use a separate directory for the [filtered export](/docs/guides/lando) and import it yourself.
+- In [wp-env projects with mounts](/docs/compare/wp-env), automatic plugin cleanup is skipped. Review active plugins inside the container.
+- A [host-to-host clone](/docs/commands/clone) keeps plugins, uploads and original personal data. Use it for migration.
+
+Review the [built-in block list and exceptions](/docs/troubleshooting/blocked-plugins). Plugin cleanup alone cannot isolate payment gateways, must-use plugins, webhooks or scheduled jobs. Restrict outbound access before opening a development copy.

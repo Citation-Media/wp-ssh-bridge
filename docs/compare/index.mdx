@@ -12,8 +12,37 @@ What should happen to the next order placed in your store? A developer debugging
 | A new local site with a design you can share | [WordPress Studio and Studio Code](/docs/compare/wordpress-studio) | Build from a prompt or Blueprint, or bring in an existing site to edit and preview. |
 | A plugin or theme repository | [wp-env with WP SSH Bridge](/docs/compare/wp-env) | Keep your code mounted and pull a copy of the live database into the Docker environment. |
 | A team’s existing DDEV project | [DDEV providers and WP SSH Bridge](/docs/compare/ddev) | Keep using `ddev pull` and choose the provider that fits your host and data requirements. |
+| An existing Lando checkout | [Debug with production data in Lando](/docs/guides/lando) | Download filtered SQL into a separate directory and import it with Lando. Keep the current branch and debugger. |
 | A standalone local installation | [WP SSH Bridge pull](/docs/commands/pull) | Update the database and files, rewrite domains and replace personal data in supported fields. |
 | A new production server | [WP SSH Bridge clone](/docs/commands/clone) | Copy accounts, uploads and plugins, then connect WordPress to the destination database. |
+
+## Do I have to pull the media library?
+
+**No.** You can reproduce an order or content bug with just the database if you already have the matching code. For layout work, decide whether you need the exact image pixels or just the space they occupy.
+
+| Workflow | How to leave uploads behind | What happens to customer data? |
+| --- | --- | --- |
+| [WordPress Studio over SSH](/docs/compare/wordpress-studio) | Choose **Content and settings only**. | Plan a separate filtering step. |
+| [DDEV rsync provider](/docs/compare/ddev) | Use `ddev pull rsync --skip-files`. | Depends on the prepared SQL and your recipe. |
+| [DDEV with ddev-sync](/docs/compare/ddev) | Omit the files step. | The WordPress profile sanitizes users after import. Add rules for order data. |
+| [wp-env on its own](/docs/compare/wp-env) | Build a fixture or import SQL manually. | You control the fixture and any filter. |
+| [WP SSH Bridge pull](/docs/commands/pull) | Use `--skip-files` for database only, or a default pull for image placeholders. | Filters supported fields during download by default. |
+| [WP SSH Bridge clone](/docs/commands/clone) | A full migration includes uploads. | Keeps the original accounts and orders. |
+
+[Choose a media and plugin workflow](/docs/guides/wordpress-media) if you need to test a specific crop, preserve a plugin checkout or stop a production integration from running locally.
+
+## Can I choose what gets pseudonymized?
+
+Yes. On a bridge pull, keep the default rules for supported WordPress and shop tables, then [add project rules](/docs/pseudonymization#project-rules) for your own schema. For example, a loyalty plugin might store points alongside a customer email and a free-text note. This rule retains the balance and user ID for debugging, replaces the email and clears the identifying text from the note.
+
+```yaml title=".wp-ssh.yaml"
+pseudonymize_rules:
+  - table: loyalty_members
+    user_column: user_id
+    columns: "email=email,notes=text"
+```
+
+Match the example to the actual schema and omit the WordPress table prefix. For tables you only need structurally, `drop: true` retains the empty table. [Keeping specific users or disabling filtering](/docs/pseudonymization#settings) exposes real data. A full opt-out requires a person to confirm `real data` in a terminal.
 
 ## Three questions before copying WordPress
 

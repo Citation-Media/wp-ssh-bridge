@@ -1,9 +1,9 @@
 ---
 title: WP SSH Bridge vs DDEV
-description: Compare DDEV pull and push recipes with the wp-ssh provider. See when to use ddev pull wp-ssh or the direct CLI for a WordPress database refresh.
+description: Compare DDEV’s rsync provider, ddev-sync and WP SSH Bridge for WordPress database pulls, media, pseudonymization, plugin cleanup and staging pushes.
 ---
 
-**Keep DDEV if it already runs your WordPress project.** DDEV manages the local environment and provides `ddev pull` and `ddev push`. WP SSH Bridge supplies a provider for those commands. The choice is between your existing recipe, the `wp-ssh` recipe and running the bridge directly in the same project.
+**Keep DDEV if it already runs your WordPress project.** DDEV manages the local environment and provides `ddev pull` and `ddev push`. WP SSH Bridge supplies a provider for those commands. You can also run the bridge directly, use a recipe you maintain or install a separate sync add-on.
 
 ## When is a DDEV provider enough?
 
@@ -11,11 +11,32 @@ description: Compare DDEV pull and push recipes with the wp-ssh provider. See wh
 
 If your host already supplies a scrubbed database and your team has a tested recipe for downloading it, keep that setup. For an occasional SQL backup, [`ddev import-db`](https://docs.ddev.com/en/stable/users/usage/database-management/) may be all you need.
 
-The `wp-ssh` provider is useful when the starting point is a live WordPress installation with SSH access. It packages several steps you might otherwise maintain in project scripts.
+## WordPress feature checklist for DDEV
 
-- Filter supported customer data as the database downloads, including WooCommerce and Easy Digital Downloads records.
-- Align the WordPress table prefix and [rewrite serialized URLs and multisite domains](/docs/how-it-works#url-rewriting).
-- Keep most uploads off the laptop with [image placeholders](/docs/commands/pull#placeholder-images), remove [blocked plugins](/docs/troubleshooting/blocked-plugins) locally and rebuild CSS for supported page builders.
+DDEV’s [example rsync provider](https://github.com/ddev/ddev/blob/main/pkg/ddevapp/dotddev_assets/providers/rsync.yaml.example) transfers a prepared dump and files. [NoiXdev’s ddev-sync add-on](https://addons.ddev.com/addons/NoiXdev/ddev-sync) runs a separate `ddev sync` command with profiles for several frameworks. WP SSH Bridge offers the `wp-ssh` provider and its own CLI.
+
+The table describes the published recipes and profiles. “Custom” means you supply the hook, rule or script. Bridge flags below belong to the direct CLI.
+
+| Can I… | DDEV rsync example | ddev-sync for WordPress | WP SSH Bridge |
+| --- | --- | --- | --- |
+| Start from a running site without a prepared dump? | **Custom.** Prepare the SQL archive first. | **Yes.** Configure a remote target. | **Yes.** Export through WP-CLI over SSH. |
+| Skip all media downloads? | **Yes.** [`ddev pull rsync --skip-files`](https://github.com/ddev/ddev/blob/main/cmd/ddev/cmd/pull.go). | **Yes.** Deselect the files step. | **Yes.** `pull --skip-files`. |
+| Fetch real uploads? | **Yes.** Set the remote files path. | **Yes.** The WordPress profile syncs `wp-content/uploads/`. | **Opt in.** Add `--clone-images`. |
+| Fill missing image sizes with placeholders? | Custom. | Custom. | **Default** on a file pull without full uploads. |
+| Replace personal data? | Custom filter or a prefiltered dump. | **After import.** Includes user sanitizing and password resets. | **During download.** Filter before writing the dump locally. |
+| Cover WooCommerce order addresses? | Supply scrubbed data or rules. | Add rules beyond the default WordPress profile. | **Built in** for HPOS and legacy orders. |
+| Disable selected plugins? | Add a post-pull command. | Add a setup command. | **Project block list.** Deactivates and deletes matching local plugins. |
+| Send changes to staging? | **Yes** with a configured push recipe. | The documented sync runs from remote to local. | **Yes.** Use the provider or the direct CLI. |
+
+### When does the database get filtered?
+
+The [ddev-sync WordPress profile](https://docs.noix.dev/ddev-sync/guide/frameworks/) rewrites the site URL, replaces user data, resets passwords and creates a local administrator. Its [sanitizing step](https://docs.noix.dev/ddev-sync/guide/sanitizing/) runs against the imported database. You can extend it with project rules. This is useful if one team maintains WordPress, Laravel and Drupal sites using the same tooling.
+
+If your workflow requires the downloaded SQL file itself to contain filtered records, use a prefiltered source or the bridge’s [streaming filter](/docs/pseudonymization). Check custom tables either way. A plugin that stores addresses in its own schema can fall outside both tools’ default coverage.
+
+### Can I keep local plugins and skip the uploads?
+
+For a checkout bug, skip file transfer and keep using the plugin version under development. The bridge still runs its local cleanup. Check `wp-ssh-bridge plugins blocked` before the pull. If you only need to turn a plugin off while retaining its code, use `ddev wp plugin deactivate` with its slug. See [media and plugin choices](/docs/guides/wordpress-media) for a repeatable exclusion and the consequences for local files.
 
 ## Pull a WordPress site into DDEV over SSH
 

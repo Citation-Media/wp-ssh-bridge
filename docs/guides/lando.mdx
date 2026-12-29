@@ -1,0 +1,101 @@
+---
+title: Debug a production WordPress issue in Lando
+description: Pull a pseudonymized WordPress database over SSH, import it into Lando and debug with your current branch without downloading production uploads.
+sidebar:
+  label: Production data in Lando
+---
+
+A customer reports that a discount disappears when they reorder. Your tests pass on a fresh install. You need the store’s current order history, the plugin branch open in your editor and the PHP debugger already configured in Lando. You can keep all three.
+
+**Use WP SSH Bridge to download a filtered database, then let Lando import it.** This takes two steps because the bridge has no native Lando integration. Your local code, containers and uploads stay in place. The database changes.
+
+If you also want a local site builder and a preview to share, [WordPress Studio](/docs/compare/wordpress-studio) offers both. If you're working in [DDEV](/docs/compare/ddev) or [Docker-based wp-env](/docs/compare/wp-env), use the integrated pull instead. It takes care of URL rewrites and local login setup.
+
+## 1. Check the local site before replacing its data
+
+This example assumes a single WordPress site, the [Lando WordPress recipe](https://docs.lando.dev/plugins/wordpress/tooling.html), a dedicated local MySQL or MariaDB database and a globally [installed bridge](/docs/installation). Run the commands from the Lando project directory in the same Bash session.
+
+```bash
+lando start
+lando info
+lando wp config get DB_HOST
+lando wp config get DB_NAME
+lando wp config get table_prefix
+```
+
+Confirm the host and database match the local service. Check the table prefix against the source before importing. If the source uses `shop_` and the local config expects `wp_`, update the local prefix to `shop_` or WordPress may show the installer. Check out the code and plugin versions that were running when the issue occurred.
+
+:::warning[Isolate the development copy first]
+The import wipes the selected local database. Back it up separately using [Lando’s export command](https://docs.lando.dev/guides/db-export.html). Stop queue workers and scheduled jobs, route mail to a local catcher and block outbound calls to payment and fulfillment services before loading the imported site. Check must-use plugins and drop-ins too.
+:::
+
+## 2. Fetch the database without syncing files
+
+Replace `shop-prod` with your [SSH alias](/docs/ssh-access) and `/var/www/shop` with the remote directory containing WordPress. Use a fresh private directory outside the web root and repository so the bridge never runs its local setup against your checkout.
+
+```bash
+umask 077
+snapshot=$(mktemp -d)
+(
+  cd "$snapshot" || exit 1
+  wp-ssh-bridge pull --integration standalone --silent \
+    --destination shop-prod --remote-path /var/www/shop \
+    --skip-files --skip-import
+)
+dump="$snapshot/.wp-ssh/.downloads/db.sql.gz"
+gzip -t "$dump"
+```
+
+Stop if the pull or gzip check fails. Review the pseudonymization report for unmapped tables and missing columns. The default filter covers [WordPress, WooCommerce and Easy Digital Downloads](/docs/pseudonymization). For a custom loyalty table, review [the example filter rule](/docs/compare#can-i-choose-what-gets-pseudonymized). If the schema needs a rule, put it in `$snapshot/.wp-ssh.yaml` before downloading and verify the result. If you discover an uncovered field after downloading, discard that archive and repeat the export with the rule in place.
+
+`--skip-files` skips the media library, themes and plugins. `--skip-import` leaves the SQL in the archive with its original URLs. It also means the bridge cannot create a local administrator or clean up plugins inside Lando. Keep this archive private even after filtering.
+
+## 3. Import into the disposable Lando database
+
+Check the target one last time. [Lando’s database importer](https://docs.lando.dev/guides/db-import.html) accepts SQL on standard input. Decompressing the archive in the shell reads every gzip member and keeps the file outside the served directory.
+
+```bash
+set -o pipefail
+gzip -dc "$dump" | lando db-import
+```
+
+If the import fails, restore the backup before continuing. Leave the site closed in your browser until you have checked plugins and URLs.
+
+## 4. Disable production integrations and change the URL
+
+Use the [WP-CLI plugin commands](https://developer.wordpress.org/cli/commands/plugin/deactivate/) inside Lando. Inspect the list first. The second command is an example for a site with WP Mail SMTP installed. Substitute the slug of the integration you want to disable. Deactivation keeps its files in your checkout.
+
+```bash
+lando wp plugin list --fields=name,status --skip-plugins --skip-themes
+lando wp plugin deactivate wp-mail-smtp --skip-plugins --skip-themes
+```
+
+`--skip-plugins` only affects the current WP-CLI invocation. Must-use plugins still load. Leave the discount plugin enabled if it is the one you need to debug.
+
+Replace both example URLs with the actual production address and the local URL from `lando info`. [Preview the replacements](https://developer.wordpress.org/cli/commands/search-replace/) before writing them.
+
+```bash
+from=https://shop.example.com
+to=https://shop.lndo.site
+lando wp search-replace "$from" "$to" --skip-plugins --skip-themes \
+  --all-tables-with-prefix --skip-columns=guid --dry-run --report-changed-only
+```
+
+Check the affected tables. If the counts look right, apply and verify the same replacement.
+
+```bash
+lando wp search-replace "$from" "$to" --skip-plugins --skip-themes \
+  --all-tables-with-prefix --skip-columns=guid --report-changed-only
+lando wp cache flush --skip-plugins --skip-themes
+lando wp option get home --skip-plugins --skip-themes
+lando wp search-replace "$from" "$to" --skip-plugins --skip-themes \
+  --all-tables-with-prefix --skip-columns=guid --dry-run --report-changed-only
+```
+
+Expect the local URL and zero remaining matches for that source URL. Check any other source domains or HTTP variants separately. A local `WP_HOME` can hide a production value in the database, which is why the second dry run matters.
+
+## 5. Reproduce the reported order
+
+Use your project’s local account setup to regain access. Original passwords may no longer work, and this manual import creates no `admin` account. Find the affected order by ID, compare its line items and totals, then reproduce the reorder with outbound services isolated. Switch to the proposed fix and repeat with the same starting data.
+
+If the problem follows the data, extract a small test fixture that preserves the relevant product, customer and order relationship. If it depends on an image, [choose which media to copy](/docs/guides/wordpress-media) before downloading the library. Delete the temporary dump when you finish. Keep the fix in version control and leave the development database local.
