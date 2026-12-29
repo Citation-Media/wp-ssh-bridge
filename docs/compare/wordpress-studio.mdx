@@ -1,0 +1,41 @@
+---
+title: WP SSH Bridge vs WordPress Studio
+description: Compare WordPress Studio Code, Studio CLI and WP SSH Bridge for local development, SSH sync, WooCommerce test data and multisite migration.
+---
+
+**WordPress Studio** can take you from a blank site to a working design, a preview and a published site. **WP SSH Bridge** specializes in copying existing WordPress installations. Its main advantage is control over what happens to customer records, media, plugins and domains as a site moves between environments.
+
+Both tools can pull and push over SSH. The deciding question is what you want to do with the copy.
+
+## Where WordPress Studio Code fits
+
+[WordPress Studio Code](https://wordpress.studio/docs/studio-code/) is the AI agent inside Studio. You can also launch it with `studio code` from the [Studio CLI](https://wordpress.studio/docs/cli/), available on npm as `wp-studio`. With an AI provider connected, you can ask it to build a site, edit a theme or create a plugin. A Blueprint gives the next project a repeatable starting point.
+
+For example, an agency building a restaurant site could start with a Blueprint, ask Studio Code to build the menu and booking pages, then share a preview for feedback. Studio covers that whole process. WP SSH Bridge assumes you already have a source site or a database to work with.
+
+## WordPress cloning and SSH sync compared
+
+| Task | WordPress Studio | WP SSH Bridge |
+| --- | --- | --- |
+| Start from an existing site | [Import a backup](https://wordpress.studio/docs/import-export/) or pull a connected site into Studio. | Pull into an existing DDEV, Docker-based wp-env or standalone project. |
+| Refresh part of a site | Over SSH, pull the whole site, files only, or content and settings only. | Choose files or database only, use image placeholders by default, or include original uploads. |
+| Publish changes | Select specific files in the SSH publishing dialog. Preview the transfer target with `studio push --dry-run`. | Push files or a database from DDEV or standalone. A guard blocks pseudonymized database pushes by default. |
+| Copy a multisite network | Studio’s SSH connection can work on the main site directly. Network push and pull are unavailable over SSH. | Rewrite network domains and serialized URLs during a pull, or migrate the network with its original accounts. |
+
+Studio’s [SSH provider is in beta](https://wordpress.studio/docs/sync/). It works with self-managed servers too. If you already work in Studio and need a single-site refresh, try `studio pull --dry-run` on the connected site to see which copy would be replaced.
+
+## Same store, two different kinds of clone
+
+### Reproduce a WooCommerce checkout bug
+
+Suppose a discount fails only for returning customers. A fresh store misses the order history. A default [WP SSH Bridge pull](/docs/commands/pull) keeps customer and order IDs linked while replacing names, addresses and emails in supported fields. It handles both WooCommerce High-Performance Order Storage (HPOS) and orders stored as posts.
+
+The filter runs before the CLI writes the SQL dump locally. You can inspect the same order total and customer history without copying the entire media library. Check [coverage and exceptions](/docs/pseudonymization) for custom checkout fields. Pseudonymized records can still identify people.
+
+### Move the store to another host
+
+Customers need their original accounts and order details. Run [`wp-ssh-bridge clone`](/docs/commands/clone) on the destination server, outside DDEV and wp-env. It retains personal data, plugins and uploads, writes the destination database credentials and can change the table prefix, including role and user metadata keys.
+
+Back up the target first. The default clone keeps unrelated files but can replace an existing WordPress installation’s tables. Plan a final write freeze so orders placed after the export do not go missing.
+
+Already using a container project? See how to [pull through DDEV](/docs/compare/ddev) or [test a mounted plugin in wp-env](/docs/compare/wp-env).

@@ -69,7 +69,7 @@ A pull leaves the source database unchanged. It can replace local tables and del
         wp-ssh-bridge init
         ```
 
-        Reads `ddev describe` for the docroot and URL, then writes `.ddev/wp-ssh.yaml` plus the provider files that make `ddev pull wp-ssh` work.
+        Reads `ddev describe` for the docroot and URL, then writes `.ddev/wp-ssh.yaml` plus the provider files that make `ddev pull wp-ssh` work. [Compare the provider and direct CLI](/docs/compare/ddev) before importing into a shared database.
 
       </Tab>
       <Tab title="wp-env">
@@ -80,7 +80,7 @@ A pull leaves the source database unchanged. It can replace local tables and del
         wp-ssh-bridge init
         ```
 
-        Writes `.wp-ssh.yaml`. The WordPress path and URL come from `wp-env status` at run time, so the file stays portable and safe to commit.
+        Writes `.wp-ssh.yaml`. The WordPress path and URL come from `wp-env status` at run time. Use the [Docker runtime for wp-env](/docs/compare/wp-env) so the bridge can run WP-CLI.
 
       </Tab>
     </Tabs>

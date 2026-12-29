@@ -37,7 +37,7 @@ By default the database streams over SSH through the [pseudonymization filter](/
   </Tab>
   <Tab title="DDEV">
 
-    A DDEV project can pull in two ways. Both rewrite URLs, align the table prefix, and clean up plugins; they differ in who drives the run.
+    Choose between [the DDEV provider and the direct CLI](/docs/compare/ddev). Both rewrite URLs, align the table prefix and clean up plugins. They handle database imports differently.
 
     ```bash title="Native DDEV lifecycle"
     ddev pull wp-ssh -y
@@ -92,7 +92,7 @@ By default the database streams over SSH through the [pseudonymization filter](/
     ```
     :::
 
-    The Docker runtime is required. The experimental Playground runtime has no `wp-env run`, so preflight rejects it with a message telling you to restart with `--runtime=docker`.
+    The [wp-env workflow for mounted plugins and themes](/docs/compare/wp-env) requires Docker. If `wp-env run` is unavailable on your runtime, restart with `npx wp-env start --runtime=docker`.
 
   </Tab>
 </Tabs>

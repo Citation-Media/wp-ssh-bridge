@@ -42,8 +42,12 @@ The CLI detects where it runs and adapts. You never pick a mode by hand unless a
 | Runtime | Detected by | Config file | Local WP-CLI |
 | --- | --- | --- | --- |
 | **Standalone** | Neither marker below is present | `.wp-ssh.yaml` | Host `wp`, or a managed phar downloaded on demand |
-| **DDEV** | `.ddev/config.yaml` plus a working `ddev describe` | `.ddev/wp-ssh.yaml` and generated provider files | `ddev wp` |
-| **wp-env** | `.wp-env.json` or `.wp-env.override.json` plus `wp-env status` | `.wp-ssh.yaml` | `wp-env run cli wp` |
+| [**DDEV**](/docs/compare/ddev) | `.ddev/config.yaml` plus a working `ddev describe` | `.ddev/wp-ssh.yaml` and generated provider files | `ddev wp` |
+| [**wp-env**](/docs/compare/wp-env) | `.wp-env.json` or `.wp-env.override.json` plus `wp-env status` | `.wp-ssh.yaml` | `wp-env run cli wp` |
+
+## Comparing WordPress development tools?
+
+See [how WordPress Studio and WP SSH Bridge handle site copies](/docs/compare/wordpress-studio), or [compare all workflows](/docs/compare) for live content, mounted code and staging deployments.
 
 ## Next steps
 

@@ -20,10 +20,10 @@ The CLI decides where it is running before it does anything else, and the decisi
 
 <Steps>
   <Step title="DDEV">
-    A `.ddev/config.yaml` above the working directory, confirmed by `ddev describe -j`. Local WP-CLI becomes `ddev wp`; config lives in `.ddev/wp-ssh.yaml`; provider files are generated so `ddev pull` and `ddev push` work natively.
+    A `.ddev/config.yaml` above the working directory, confirmed by `ddev describe -j`. Local WP-CLI runs through `ddev wp`. The project config lives in `.ddev/wp-ssh.yaml`. The generated [DDEV provider](/docs/compare/ddev) lets you use `ddev pull` and `ddev push`.
   </Step>
   <Step title="wp-env">
-    No DDEV, but a `.wp-env.json` or `.wp-env.override.json`, confirmed by `wp-env status --json`. Local WP-CLI becomes `wp-env run cli wp`; the WordPress path and URL are read at run time, so they never reach the config file. A `node_modules/.bin/wp-env` alone is not a marker, because many DDEV and plain repositories carry `@wordpress/env` as a dev dependency.
+    No DDEV, but a `.wp-env.json` or `.wp-env.override.json`, confirmed by `wp-env status --json`. The [wp-env integration](/docs/compare/wp-env) runs WP-CLI through `wp-env run cli wp` in Docker. It reads the WordPress path and URL at run time and leaves them out of the config file. A `node_modules/.bin/wp-env` alone is not a marker, because many DDEV and plain repositories carry `@wordpress/env` as a dev dependency.
   </Step>
   <Step title="Standalone">
     Neither marker. WP-CLI runs directly on your machine: a host `wp`, or a managed `wp-cli.phar` downloaded into the scratch directory `.wp-ssh/` in the project root when `wp` is missing. Config lives in `.wp-ssh.yaml`.

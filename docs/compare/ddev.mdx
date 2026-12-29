@@ -1,0 +1,53 @@
+---
+title: WP SSH Bridge vs DDEV
+description: Compare DDEV pull and push recipes with the wp-ssh provider. See when to use ddev pull wp-ssh or the direct CLI for a WordPress database refresh.
+---
+
+**Keep DDEV if it already runs your WordPress project.** DDEV manages the local environment and provides `ddev pull` and `ddev push`. WP SSH Bridge supplies a provider for those commands. The choice is between your existing recipe, the `wp-ssh` recipe and running the bridge directly in the same project.
+
+## When is a DDEV provider enough?
+
+[DDEV provider recipes](https://docs.ddev.com/en/stable/users/providers/) define how to fetch and send databases and files. DDEV includes examples for hosts such as Pantheon and for generic transfers with rsync. You can customize the steps or leave out push entirely for a read-only workflow.
+
+If your host already supplies a scrubbed database and your team has a tested recipe for downloading it, keep that setup. For an occasional SQL backup, [`ddev import-db`](https://docs.ddev.com/en/stable/users/usage/database-management/) may be all you need.
+
+The `wp-ssh` provider is useful when the starting point is a live WordPress installation with SSH access. It packages several steps you might otherwise maintain in project scripts.
+
+- Filter supported customer data as the database downloads, including WooCommerce and Easy Digital Downloads records.
+- Align the WordPress table prefix and [rewrite serialized URLs and multisite domains](/docs/how-it-works#url-rewriting).
+- Keep most uploads off the laptop with [image placeholders](/docs/commands/pull#placeholder-images), remove [blocked plugins](/docs/troubleshooting/blocked-plugins) locally and rebuild CSS for supported page builders.
+
+## Pull a WordPress site into DDEV over SSH
+
+Start with an existing DDEV project and [install WP SSH Bridge](/docs/installation#running-the-cli). Back up local files and the database first. The native pull empties the project database before import and can delete local files.
+
+```bash
+ddev start
+wp-ssh-bridge init
+ddev pull wp-ssh
+```
+
+During `init`, supply your SSH destination and the remote WordPress path. The bridge reads the local URL and document root from `ddev describe`, writes `.ddev/wp-ssh.yaml` and generates `.ddev/providers/wp-ssh.yaml` plus `.ddev/config.wp-ssh.yaml`. Next time, run only `ddev pull wp-ssh` in the running project. If DDEV cannot find the provider binary, [check the generated paths](/docs/troubleshooting#ddev).
+
+## Should I use ddev pull or the direct CLI?
+
+Both routes run local WordPress commands through `ddev wp`. They differ in who imports the database and when the site changes.
+
+| During a refresh | `ddev pull wp-ssh` | `wp-ssh-bridge pull` |
+| --- | --- | --- |
+| SSH authentication | Separate provider steps can prompt multiple times. | One connection per SSH login for the run. |
+| Database cleanup | DDEV empties the database regardless of `db_reset`. | Choose the cleanup scope. The DDEV default is still the whole database. |
+| Local maintenance mode | Off during import. | On from import through cleanup for an installed site. |
+| URL replacement | WP-CLI after import. | In the export where possible, then WP-CLI for remaining cases. |
+
+For example, to refresh content while keeping the local file tree out of the sync and limiting table cleanup to the current installation, run the direct command **instead of** the native pull.
+
+```bash
+wp-ssh-bridge pull --skip-files --db-reset installation
+```
+
+[Check the import settings](/docs/commands/pull) first. Tables included in the export can still be overwritten.
+
+## Can I push a theme fix to staging?
+
+Yes. `ddev push wp-ssh` uses the provider’s configured push workflow. To leave staging orders intact, verify the destination and use [`wp-ssh-bridge push --skip-db`](/docs/commands/push#a-safe-staging-workflow). This syncs files across the configured tree, potentially deleting remote files outside your theme. Back up staging and review exclusions first. The bridge blocks pushes of pseudonymized databases by default.

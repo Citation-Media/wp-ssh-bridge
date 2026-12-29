@@ -241,7 +241,7 @@ See [Pseudonymization](/docs/pseudonymization) for what these do.
     .ddev/config.wp-ssh.yaml     DDEV config additions
     ```
 
-    The provider delegates to the host binary with `service: host`, so no shell scripts are installed into the project. Project-local binary paths are written as relative `./...` commands, and local paths such as `local_wp_path` are stored relative to the project root when possible, so the files are safe to commit.
+    The [DDEV provider](/docs/compare/ddev) delegates to the host binary with `service: host`, so no shell scripts are installed into the project. Project-local binary paths are written as relative `./...` commands, and local paths such as `local_wp_path` are stored relative to the project root when possible, so the files are safe to commit.
 
     Regenerate them after updating the binary. Run it with the binary the provider should call, because that path is what the files record:
 
@@ -262,7 +262,7 @@ See [Pseudonymization](/docs/pseudonymization) for what these do.
     .wp-ssh.yaml
     ```
 
-    No provider files: wp-env has no pull or push lifecycle to hook into. The file holds only portable values, because the WordPress path and URL are resolved at run time, so it is safe to commit.
+    The [wp-env integration](/docs/compare/wp-env) uses the CLI directly. There are no provider files because wp-env has no built-in pull or push commands. The generated config omits the local WordPress path and URL, which the CLI reads at run time.
 
     For automation, `.wp-env.json` supports lifecycle scripts:
 

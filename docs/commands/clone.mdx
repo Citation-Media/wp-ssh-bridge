@@ -57,8 +57,8 @@ Use `clone` on the destination host to migrate a WordPress site. It copies the o
 
     **What to do instead:**
 
-    - For a local development copy, use [`pull`](/docs/commands/pull), which is what DDEV mode is built for.
-    - For a real migration, run `clone` from a plain directory outside the DDEV project. It can be anywhere on your machine; the result is a plain WordPress tree you then move to the new host.
+    - For a local development copy, use [`pull`](/docs/commands/pull). [Compare the two DDEV pull options](/docs/compare/ddev) before replacing local tables.
+    - For a migration, run `clone` on the destination host from a plain directory outside the DDEV project.
 
   </Tab>
   <Tab title="wp-env">
@@ -71,7 +71,7 @@ Use `clone` on the destination host to migrate a WordPress site. It copies the o
 
     wp-env routes WP-CLI through `wp-env run cli`, so the import would target the container database rather than the credentials you passed with `--db-*`.
 
-    **What to do instead:** use [`pull`](/docs/commands/pull) for local work, and run `clone` against a plain target directory outside the wp-env project when you actually need a host-to-host copy.
+    Use [`pull`](/docs/commands/pull) for local work. For a plugin checkout, see [how to keep your wp-env mounts while importing content](/docs/compare/wp-env). For a host-to-host copy, run `clone` against a plain target directory outside the wp-env project.
 
   </Tab>
 </Tabs>

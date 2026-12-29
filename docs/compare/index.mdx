@@ -1,0 +1,24 @@
+---
+title: WordPress cloning tools compared
+description: Choose a workflow for building a WordPress site, pulling live data into DDEV or wp-env, or migrating a site to a new host over SSH.
+---
+
+What should happen to the next order placed in your store? A developer debugging checkout may need its line items and totals, but can work with a replacement name and email address. A customer logging in after a hosting move expects the order to appear under the original account. Both jobs start with a copy of the same site.
+
+## Choose a workflow by destination
+
+| Where you want to work | Where to start | What happens to the site |
+| --- | --- | --- |
+| A new local site with a design you can share | [WordPress Studio and Studio Code](/docs/compare/wordpress-studio) | Build from a prompt or Blueprint, or bring in an existing site to edit and preview. |
+| A plugin or theme repository | [wp-env with WP SSH Bridge](/docs/compare/wp-env) | Keep your code mounted and pull a copy of the live database into the Docker environment. |
+| A team’s existing DDEV project | [DDEV providers and WP SSH Bridge](/docs/compare/ddev) | Keep using `ddev pull` and choose the provider that fits your host and data requirements. |
+| A standalone local installation | [WP SSH Bridge pull](/docs/commands/pull) | Update the database and files, rewrite domains and replace personal data in supported fields. |
+| A new production server | [WP SSH Bridge clone](/docs/commands/clone) | Copy accounts, uploads and plugins, then connect WordPress to the destination database. |
+
+## Three questions before copying WordPress
+
+**Do you need a copy of production at all?** For a plugin compatibility test, a clean installation with a known set of fixtures is easier to reproduce. Reach for a live database when the bug depends on existing content, settings or relationships between records.
+
+**Which data should travel?** A default `wp-ssh-bridge pull` filters the database as it arrives over SSH. Review [which fields change](/docs/pseudonymization) and check custom tables before sharing a copy. If you already imported a backup, [preview pseudonymization locally](/docs/commands/pseudonymize) without downloading it again.
+
+**Who has changed the destination since the last copy?** A database import can overwrite new orders or edits. A file sync can delete files. Back up the destination and check the direction of the transfer. When only theme files changed, [a files-only push](/docs/commands/push#a-safe-staging-workflow) leaves the staging database in place.

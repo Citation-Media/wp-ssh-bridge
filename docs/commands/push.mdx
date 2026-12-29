@@ -49,7 +49,7 @@ Check where a push will go before you run it: the push values in the config file
   </Tab>
   <Tab title="DDEV">
 
-    A DDEV project can push through DDEV's own lifecycle or directly. Both import the database on the target, sync the files, and rewrite URLs there; they differ in who drives the run.
+    Compare [the DDEV provider and the direct CLI](/docs/compare/ddev) before choosing a push command. A full push through either route imports the database on the target, syncs files and rewrites URLs.
 
     ```bash title="Native DDEV lifecycle"
     ddev push wp-ssh -y
@@ -90,7 +90,7 @@ Check where a push will go before you run it: the push values in the config file
     Passing `--integration standalone` makes the CLI treat the directory as a plain WordPress root and bypasses this check. The push would then mirror empty mounted directories onto the target and delete the plugins, themes, and uploads that live there. There is no safe way to push from a wp-env project.
     :::
 
-    **What to do instead:** push from a standalone checkout of the site. Clone the repository into a separate directory, run [`init`](/docs/quickstart) there with the target details, and push from that. Your wp-env project stays what it is good at, which is local development against a container.
+    **What to do instead:** push from a standalone checkout of the site. Clone the repository into a separate directory, run [`init`](/docs/quickstart) there with the target details, and push from that. Keep using [wp-env to test your local plugin with live content](/docs/compare/wp-env).
 
   </Tab>
 </Tabs>
