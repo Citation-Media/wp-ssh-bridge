@@ -67,10 +67,60 @@ priv fn create_admin(login: str, password: str, domain: str) needs { WordPress }
     }
 }
 
+// Only trust the configured destination. The imported database may still
+// describe the source, even after a successful pull.
+priv fn local_admin_development_url(raw: str) -> bool {
+    if raw.contains("@") || raw.contains(" ") || raw.contains("\\") || has_line_break(raw) || raw.contains("\t") { return false }
+    let url = site_url(if raw.contains("://") { raw.clone() } else { "http://$raw" })
+    if !url.base.starts_with("http://") && !url.base.starts_with("https://") { return false }
+    // Compare the entire authority so a malformed port or unbracketed
+    // IPv6 address cannot be mistaken for a loopback host.
+    let scheme_end = url.base.find("://") ?? 0
+    let authority = url.base[scheme_end+3..url.base.len()].clone()
+    let name = if url.host == "::1" { "[::1]" } else { url.host.clone() }
+    if authority != name {
+        if !authority.starts_with("$name:") { return false }
+        let port = std.num.parse_u64(authority[name.len()+1..authority.len()].clone()) ?? 0
+        if port == 0 || port > 65535 { return false }
+    }
+    let host = std.text.ascii_lower_str(url.host)
+    if host is "localhost" | "127.0.0.1" | "::1" { return true }
+    if host.len() > 253 || !(host.ends_with(".local") || host.ends_with(".test") || host.ends_with(".ddev.site")) { return false }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            if !std.text.is_ascii_alnum(label.byte(i)) && label.byte(i) != '-' { return false }
+        }
+    }
+    true
+}
+
+test "only development destinations get default standalone credentials" {
+    for url in [
+        "http://localhost:8888/site", "localhost:8888", "127.0.0.1",
+        "http://[::1]:8080/", "projekt.local", "HTTPS://Shop.DEMO.TEST/path",
+        "https://projekt.ddev.site:443", "http://demo.local/wordpress/",
+    ] { assert local_admin_development_url(url) }
+    for url in [
+        "", "https://staging.example.com", "https://localhost.example.com",
+        "https://projekt.test.example.com", "https://evil.localhost", "https://ddev.site",
+        "https://notddev.site", "https://example.com/path/.test", "https://example.com?next=project.local",
+        "https://localhost@evil.com", "https://evil.com@localhost", "https://foo..test",
+        "https://.test", "https://-a.local", "https://localhost:",
+        "localhost:0", "localhost:65536", "localhost:bad",
+        "https://bad:80:90.test", "http://[localhost]", "//example.test",
+        "ftp://example.test", "https://bad\\name.local", "http://127.0.0.12",
+        "https://project.test/%zz",
+    ] { assert !local_admin_development_url(url) }
+}
+
 priv fn local_admin(mode: str, cfg: Config) needs { Platform } fails { HostError } {
     let credentials = value(cfg, "local_admin")
     let explicit = !credentials.is_empty()
-    if !explicit && (mode is "ddev" | "wp-env") { credentials = "admin:admin" }
+    if !explicit && ((mode is "ddev" | "wp-env") ||
+        (mode == "standalone" && local_admin_development_url(value(cfg, "local_url")))) {
+        credentials = "admin:admin"
+    }
     if credentials is "" | "none" { return }
     if !admin_ok(credentials) {
         send("warning", "Could not create the local administrator: local_admin must be login:password, for example admin:admin, or none; the login may contain letters, numbers, and _ . @ -")?
@@ -108,7 +158,7 @@ priv fn local_admin(mode: str, cfg: Config) needs { Platform } fails { HostError
         }
         WordPress.report("success", "Local administrator $login created")
         if credentials == "admin:admin" {
-            WordPress.report("info", "Log in with admin / admin. Choose another account with local_admin, or none to switch this off.")
+            WordPress.report("warning", "Log in with admin / admin. Anyone who can reach this site can sign in as administrator. Change the password before sharing the site.")
         } else {
             WordPress.report("info", "Log in as $login with the password from local_admin.")
         }

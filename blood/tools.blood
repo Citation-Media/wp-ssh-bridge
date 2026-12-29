@@ -7,7 +7,16 @@ priv fn diagnostic(raw: str) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn ui(level: str, raw: str) needs { std.sys.Stdio } {
+priv fn terminal_color(fd: i32) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.is_tty(fd) && std.sys.Env.var_non_empty("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+priv fn report_error(message: str) needs { std.sys.Stdio, std.sys.Env } {
+    let label = if terminal_color(2) { "\x1b[1;31mError:\x1b[0m" } else { "Error:" }
+    std.sys.Stdio.eprintln("$label ${diagnostic(message)}")
+}
+
+priv fn ui(level: str, raw: str) needs { std.sys.Stdio, std.sys.Env } {
     let message = diagnostic(raw)
     let (symbol, color) = match level {
         "success" => ("✓", "32")
@@ -15,17 +24,17 @@ priv fn ui(level: str, raw: str) needs { std.sys.Stdio } {
         "error" => ("✗", "31")
         _ => ("•", "36")
     }
-    let icon = if std.sys.Stdio.is_tty(1) { "\x1b[${color}m$symbol\x1b[0m" } else { symbol }
+    let icon = if terminal_color(if level is "error" | "warning" { 2 } else { 1 }) { "\x1b[${color}m$symbol\x1b[0m" } else { symbol }
     if level is "error" | "warning" { std.sys.Stdio.eprintln("$icon $message") }
     else { std.sys.Stdio.write_out("$icon $message\n") catch { std.sys.IoError { .. } => return } }
 }
 
-priv fn command_text(output: str, label: str, error: bool, filtered: bool) needs { std.sys.Stdio } {
+priv fn command_text(output: str, label: str, error: bool, filtered: bool) needs { std.sys.Stdio, std.sys.Env } {
     if trim_space(output).is_empty() { return }
     let prefix = label.clone()
     while prefix.len() < 6 { prefix.push(" ") }
     prefix.push(" │ ")
-    if std.sys.Stdio.is_tty(1) {
+    if terminal_color(if error { 2 } else { 1 }) {
         let color = match label { "remote" => "35", "rsync" => "34", _ => if error { "33" } else { "90" } }
         prefix = "\x1b[${color}m$prefix\x1b[0m"
     }
@@ -75,7 +84,7 @@ priv fn tool_parts(text: str) -> Vec<str> {
 }
 
 priv fn run_tool(root: str, argv: Vec<str>, mode: str, label: str) -> str
-    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { HostError } {
     let cmd = tool_command(root, argv)
     if mode == "silent" { cmd.stdout = .Null; cmd.stderr = .Null }
     if mode == "output" { cmd.stderr = .Null }

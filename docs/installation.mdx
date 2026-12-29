@@ -176,6 +176,14 @@ go install github.com/Citation-Media/wp-ssh-bridge/cmd/wp-ssh-bridge@latest
 
 The result behaves like a `--global` install, as long as your Go `bin` directory is on `PATH`.
 
+### Terminal help in the Blood build
+
+The experimental [Blood build](https://github.com/Citation-Media/wp-ssh-bridge/tree/main/blood) has extra terminal features. The published Go releases use the existing help and output.
+
+In a terminal, run `wp-ssh-bridge pull -h` for common flags and `wp-ssh-bridge pull --help` for the grouped reference. When piping help to another program, use `wp-ssh-bridge help pull`. This also works for nested commands such as `wp-ssh-bridge help domains add`. Use `wp-ssh-bridge provider --help-all` to see DDEV callbacks.
+
+Direct pulls, pushes and clones show numbered steps and elapsed time on success. Redirected output stays plain. Set `NO_COLOR=1` to keep the steps without colors. To generate tab completion for your shell, run `wp-ssh-bridge completion bash`, `wp-ssh-bridge completion zsh` or `wp-ssh-bridge completion fish`.
+
 ## AI and agents
 
 The site ships more than prose. It publishes the project's **agent skill**, a playbook that teaches a coding assistant how to operate and troubleshoot this CLI: which values it cannot infer, the workflow per runtime, and the fix for each common failure. Install it once and your assistant stops guessing at flags.

@@ -77,7 +77,7 @@ priv fn session_step(mut s: Session, key: str, data: str)
     }
 }
 
-priv fn release_session(move lock: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, NativeIO } {
+priv fn release_session(move lock: std.sync.Mutex<Session>) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, NativeIO } {
     let s = std.sync.Mutex.into_inner(move lock)
     stage_cleanup(s.stage)
     ssh_close(s)

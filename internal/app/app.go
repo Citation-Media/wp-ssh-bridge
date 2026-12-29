@@ -108,7 +108,7 @@ Common flags:
   --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
   --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
   --local-admin string       Pull only; administrator to create in a pseudonymized copy: login:password or none
-                             (default: admin:admin in DDEV and wp-env, none in standalone mode)
+                             (default: admin:admin in DDEV, wp-env and standalone with a local development URL)
   --allow-pseudonymized-push Push only; overwrite the target although the local database holds pseudonyms
   --silent                   Do not prompt; use saved config, environment, and flags
   --integration string       Pin the runtime: ddev, wp-env, or standalone

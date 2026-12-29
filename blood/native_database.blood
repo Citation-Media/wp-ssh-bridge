@@ -65,7 +65,7 @@ priv fn dump_parameters(s: Session) -> DumpCommands {
 }
 
 priv fn record_prefix(s: Session, prefix: str)
-    needs { std.sys.Fs, std.sys.Stdio, NativeIO } fails { HostError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, NativeIO } fails { HostError } {
     if prefix.is_empty() {
         ui("warning", "Could not detect the pull source table prefix; the local $$table_prefix is left unchanged.")
         return
@@ -75,7 +75,7 @@ priv fn record_prefix(s: Session, prefix: str)
     file_mode(path, 384)?
 }
 
-priv fn copy_dump(s: Session, push: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, NativeIO } fails { HostError } {
+priv fn copy_dump(s: Session, push: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, NativeIO } fails { HostError } {
     let d = s.dump
     let remote = "${d.remote}.gz"
     let root = s.t.runtime.root
@@ -147,7 +147,7 @@ priv fn database_step(mut s: Session, key: str, data: str)
 // Keep the worker pool outside Platform.Live. The session stays on the
 // calling thread while the filter borrows only the immutable scan inputs.
 priv fn stream_pull(mut s: Session)
-    needs { std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
     let (title, done) = db_progress("stream")
     try {
         let result = stream_export(s)?

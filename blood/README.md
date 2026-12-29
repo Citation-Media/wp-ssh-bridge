@@ -21,6 +21,23 @@ For libraries outside the system search path, point `BLOOD_CC` at a Clang wrappe
 
 The Linux static build needs static libc, zlib and libdeflate archives. This build runs in the Debian test image and on a host with a newer glibc. Keep the [libdeflate license](licenses/libdeflate.txt) alongside the binary when distributing it. The build script copies it to `dist/libdeflate.txt`. GNU ld can warn about dynamic loading in Blood's runtime. The public release process still builds the Go CLI for Linux and macOS.
 
+## Terminal help and completion
+
+The Blood build uses the built-in `cli` package to generate command help, spelling suggestions and completion scripts. Use `wp-ssh-bridge pull -h` in a terminal for the short form or `wp-ssh-bridge pull --help` for the full page. Use `--help-all` to include hidden options and provider callbacks. For help in a pipe, use `wp-ssh-bridge help pull` or `wp-ssh-bridge help domains add`. Redirecting the older `--help` forms retains the Go-compatible output and status.
+
+Direct transfers show the current phase and finish with elapsed time on success. Progress only appears on a terminal. The CLI checks stdout and stderr separately for color support. Set `NO_COLOR=1` or `TERM=dumb` to disable color. Help uses `COLUMNS` when available.
+
+With the Blood executable on your path, load completion for the current Bash or Fish session with one of these commands.
+
+```bash
+# Bash
+source <(wp-ssh-bridge completion bash)
+# Fish
+wp-ssh-bridge completion fish | source
+```
+
+For Zsh, save the output of `wp-ssh-bridge completion zsh` as `_wp-ssh-bridge` in a directory on `$fpath` before running `compinit`.
+
 ## Run the checks
 
 Go is needed for the reference executable and the shared filter tests. The test script links just the Blood filter into a temporary Go test program so both implementations process the same fixtures.

@@ -12,7 +12,7 @@ priv fn media_script() -> str {
     code
 }
 
-priv fn media_read(s: Session) -> MediaReport needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+priv fn media_read(s: Session) -> MediaReport needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
     // WordPress must not schedule cron or write a lock at the pull source.
     let no_cron = r#"--exec=WP_CLI::add_hook("after_wp_config_load", static function () { if (!defined("DISABLE_WP_CRON")) define("DISABLE_WP_CRON", true); });"#
     let command = remote_wp_script(s, "pull", [no_cron, "eval", media_script()], false)
@@ -29,7 +29,7 @@ priv fn media_pack(remote: str, paths: Vec<str>) -> str {
 }
 
 priv fn media_fetch(s: Session, uploads: str, copies: Vec<str>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { HostError } {
     let remote = remote_path(s.cfg, "pull")
     let batch: Vec<str> = []
     let size: u64 = 0

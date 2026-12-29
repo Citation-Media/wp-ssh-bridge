@@ -2,10 +2,18 @@ namespace bridge
 
 priv struct CliError { message: str, usage: bool = false }
 
+// Output and diagnostics can be redirected independently.
+@derive(Copy)
+priv struct CliDisplay {
+    interactive_help: bool = false
+    interactive_errors: bool = false
+}
+
 priv struct Call {
     command: str
     flags: Map<str, str> = Map.new()
     root: str = ""
+    help_level: Option<cli.HelpLevel> = .None
 }
 
 priv fn flag(call: Call, key: str) -> str {
@@ -14,6 +22,11 @@ priv fn flag(call: Call, key: str) -> str {
 
 priv fn enabled(call: Call, key: str) -> bool {
     flag(call, key) == "true"
+}
+
+priv fn provider_commands() -> Vec<str> {
+    ["install", "generate", "info", "auth", "db-pull", "files-pull", "files-import", "post-pull",
+     "db-push", "files-push", "post-push", "sanitize-config", "remove-blocked-plugins"]
 }
 
 priv fn command_name(args: Vec<str>) -> (str, u64) fails { CliError } {
@@ -39,11 +52,10 @@ priv fn command_name(args: Vec<str>) -> (str, u64) fails { CliError } {
             if args.len() < 2 {
                 fail CliError { message: "usage: wp-ssh-bridge provider {install|generate|info|auth|db-pull|files-pull|files-import|post-pull|db-push|files-push|post-push|sanitize-config|remove-blocked-plugins}" }
             }
-            match sub {
-                "install" | "generate" | "info" | "auth" | "db-pull" | "files-pull" | "files-import" |
-                "post-pull" | "db-push" | "files-push" | "post-push" | "sanitize-config" | "remove-blocked-plugins" => ("provider $sub", 2)
-                _ => fail CliError { message: "unknown provider command ${quoted(sub)}" }
+            for name in provider_commands() {
+                if sub == name { return ("provider $sub", 2) }
             }
+            fail CliError { message: "unknown provider command ${quoted(sub)}" }
         }
         _ => fail CliError { message: "unknown command ${quoted(first)}" }
     }
@@ -53,7 +65,8 @@ priv fn callback(command: str) -> bool {
     command.starts_with("provider ") && command != "provider install" && command != "provider generate"
 }
 
-priv fn usage_error(name: str, flags: Vec<Flag>, message: str) -> CliError {
+priv fn usage_error(name: str, flags: Vec<Flag>, raw: str) -> CliError {
+    let message = std.text.escape_term_hazards(raw)
     let sorted = flags.clone()
     sorted.sort_by { a, b => std.text.cmp(a.name, b.name) }
     let out = ""
@@ -71,7 +84,7 @@ priv fn usage_error(name: str, flags: Vec<Flag>, message: str) -> CliError {
     CliError { message: out, usage: true }
 }
 
-priv fn parse(args: Vec<str>, binary: str) -> Call fails { CliError } {
+priv fn parse(args: Vec<str>, binary: str, display: CliDisplay) -> Call fails { CliError } {
     let (command, start) = command_name(args)?
     let name = if callback(command) { command.strip_prefix("provider ") ?? "" } else { command.clone() }
     let call = Call { command }
@@ -91,11 +104,23 @@ priv fn parse(args: Vec<str>, binary: str) -> Call fails { CliError } {
         let offset: u64 = if arg.starts_with("--") { 2 } else { 1 }
         let pos = arg.find("=") ?? arg.len()
         if pos <= offset || arg.byte(offset) == '-' {
+            if display.interactive_errors { fail CliError { message: "invalid flag syntax. Run wp-ssh-bridge $name --help" } }
             fail usage_error(name, flags, "bad flag syntax: $arg")
         }
         let key = arg[offset..pos].clone()
         if !call.flags.contains(key) {
-            if key == "h" || key == "help" { fail usage_error(name, flags, "flag: help requested") }
+            if key is "h" | "help" | "help-all" {
+                if display.interactive_help || key == "help-all" {
+                    call.help_level = .Some(help_level(if key == "h" { "-h" } else { "--$key" }))
+                    return call
+                }
+                fail usage_error(name, flags, "flag: help requested")
+            }
+            if display.interactive_errors {
+                let words = tool_parts(call.command)
+                words.push("--$key")
+                fail spelling_error(words, "unknown option --$key")
+            }
             fail usage_error(name, flags, "flag provided but not defined: -$key")
         }
         let explicit = pos < arg.len()
@@ -105,14 +130,20 @@ priv fn parse(args: Vec<str>, binary: str) -> Call fails { CliError } {
                 match raw {
                     "1" | "t" | "T" | "true" | "True" | "TRUE" => "true"
                     "0" | "f" | "F" | "false" | "False" | "FALSE" => "false"
-                    _ => fail usage_error(name, flags, "invalid boolean value ${quoted(raw)} for -$key: parse error")
+                    _ => {
+                        if display.interactive_errors { fail CliError { message: "expected true or false for --$key" } }
+                        fail usage_error(name, flags, "invalid boolean value ${quoted(raw)} for -$key: parse error")
+                    }
                 }
             }
             call.flags.insert(if key == "y" { "yes" } else { key }, b)
         } else if explicit {
             call.flags.insert(key, raw)
         } else {
-            if i == args.len() { fail usage_error(name, flags, "flag needs an argument: -$key") }
+            if i == args.len() {
+                if display.interactive_errors { fail CliError { message: "--$key needs a value. Run wp-ssh-bridge $name --help" } }
+                fail usage_error(name, flags, "flag needs an argument: -$key")
+            }
             call.flags.insert(key, args[i].clone())
             i += 1
         }

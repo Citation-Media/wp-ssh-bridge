@@ -1,7 +1,7 @@
 namespace bridge
 
 priv fn planned_checks(args: Vec<str>, cfg: Config, operation: str, mode: str) -> Preflight fails { CliError } {
-    let c = parse(args, "bridge")?
+    let c = parse(args, "bridge", CliDisplay {})?
     let t = transfer(c, Runtime { root: "/project", mode: mode.clone() }, "/project")
     preflight_plan(t, cfg, operation, preflight_sides(cfg, operation))
 }

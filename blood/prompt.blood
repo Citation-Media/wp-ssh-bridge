@@ -121,7 +121,7 @@ priv fn Prompts.target(mut p: Prompts, mut cfg: Config, side: str, required: boo
         let answer = p.ask(label, value(cfg, destination), false)?
         if !answer.is_empty() {
             if resolve_destination(answer) is .Some(dest) {
-                prompt_write("  resolves to ${dest.describe()}\n")?
+                prompt_write("  resolves to ${std.text.escape_term_hazards(dest.describe())}\n")?
             }
             cfg.values.insert(destination.clone(), move answer)
             for key in ["user", "host", "port"] {
@@ -161,7 +161,7 @@ priv fn confirm_operation(cfg: Config, action: str) needs { std.sys.Stdio } fail
     let side = if push { "push" } else { "pull" }
     let target = configured_address(cfg, side)
     let path = remote_path(cfg, side)
-    prompt_write("$label: $target:$path\n")?
+    prompt_write("$label: ${std.text.escape_term_hazards(target)}:${std.text.escape_term_hazards(path)}\n")?
     let p = Prompts {}
     if !p.yes("Continue", false)? { fail ConfigError { message: "$action cancelled" } }
 }
@@ -173,7 +173,7 @@ priv fn confirm_real_data(cfg: Config) needs { std.sys.Stdio } fails { ConfigErr
         fail ConfigError { message: "pseudonymization is switched off, and pulling real personal data needs a person to confirm it in a terminal. Run this pull yourself, or remove --skip-pseudonymize, skip_pseudonymize, and WP_SSH_SKIP_PSEUDONYMIZE to pull pseudonyms" }
     }
     let source = configured_address(cfg, "pull")
-    prompt_write("Pseudonymization is off: this pull transfers real personal data from $source to this machine.\nType \"real data\" to continue: ")?
+    prompt_write("Pseudonymization is off: this pull transfers real personal data from ${std.text.escape_term_hazards(source)} to this machine.\nType \"real data\" to continue: ")?
     let prompt = Prompts {}
     if prompt.line()? != "real data" {
         fail ConfigError { message: "pull cancelled: real personal data was not confirmed" }

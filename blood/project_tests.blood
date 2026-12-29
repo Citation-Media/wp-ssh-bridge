@@ -2,7 +2,7 @@ namespace bridge
 
 test "a push target alias clears the previous split fields" {
     let cfg = parse_config("push_host: old\npush_user: old\npush_port: 1234\n", "project")?
-    let c = parse(["push", "--destination", "deploy@host:222", "--remote-path", "/wp///"], "bin")?
+    let c = parse(["push", "--destination", "deploy@host:222", "--remote-path", "/wp///"], "bin", CliDisplay {})?
     apply_flags(mut cfg, c)
     assert configured_address(cfg, "push") == "deploy@host"
     assert remote_path(cfg, "push") == "/wp"
@@ -21,7 +21,7 @@ test "DDEV direct run displays the selected address, declining stops the operati
 test "a clone never persists the password or changes the real-data safeguards" {
     let before = default_config()
     let cfg = before.clone()
-    let c = parse(["clone", "--db-password", "fixture", "--db-prefix", "new_"], "bin")?
+    let c = parse(["clone", "--db-password", "fixture", "--db-prefix", "new_"], "bin", CliDisplay {})?
     apply_flags(mut cfg, c)
     assert value(cfg, "skip_pseudonymize") == "true"
     let saved = prompted_config(cfg, before)
@@ -33,7 +33,7 @@ test "a clone never persists the password or changes the real-data safeguards" {
 test "only explicit plugin removal accepts another WordPress root" {
     let rt = Runtime { mode: "ddev", root: "/project", docroot: "public" }
     for cmd in ["post-pull", "remove-blocked-plugins"] {
-        let c = parse(["provider", cmd.clone(), "other"], "bridge")?
+        let c = parse(["provider", cmd.clone(), "other"], "bridge", CliDisplay {})?
         let t = transfer(c, rt, rt.root)
         assert t.wordpress == (if cmd == "post-pull" { "" } else { "other" })
     }

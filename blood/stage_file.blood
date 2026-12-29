@@ -14,13 +14,13 @@ priv struct StageState {
 
 // The session guard also calls this after a rejected plan, a failed
 // import, or an interrupt unwinding the command.
-priv fn stage_remove(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn stage_remove(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     discard_file(path) catch {
         HostError { message } => ui("warning", "Could not remove local database export: $message")
     }
 }
 
-priv fn stage_cleanup(state: StageState) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn stage_cleanup(state: StageState) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if !state.path.is_empty() { stage_remove(state.path) }
 }
 
@@ -74,7 +74,7 @@ priv fn stage_probe(path: str, prefix: str) -> str needs { NativeIO } fails { Ho
 // Open with O_EXCL and mode 0600. A failed rewrite discards this file
 // before retrying the original dump in a fresh private file.
 priv fn stage_unpack(mut d: StageDump, dir: str, expected: u64) -> str
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, NativeIO } fails { HostError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, NativeIO } fails { HostError } {
     let source = gzip_open(std.path.join(dir, "db.sql.gz"), false)?
     defer gzip_release(source)
     let suffix = std.sys.Random.bytes(12) catch {

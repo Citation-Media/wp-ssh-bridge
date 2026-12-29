@@ -66,7 +66,7 @@ priv fn local_wp(s: Session, cmd: WPCommand) -> str
 }
 
 priv fn check_wp_version(root: str, base: Vec<str>, mode: str, label: str)
-    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
     let argv = base.clone()
     argv.push("--allow-root")
     argv.push("cli")

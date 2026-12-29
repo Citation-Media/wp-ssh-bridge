@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone local-admin local-admin-multisite"
+SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone standalone-staging local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -45,6 +45,7 @@ describe_scenario() {
         pseudonymize-skip) echo "--skip-pseudonymize transfers real data, and says so" ;;
         pseudonymize-clone) echo "clone keeps real data and every file" ;;
         push-keeps-uploads) echo "a file push keeps uploads a pull left out, and mirrors them with --clone-images" ;;
+        standalone-staging) echo "a staging pull keeps real uploads and creates no default administrator" ;;
         local-admin) echo "a pull creates the local administrator, and a push locks its password" ;;
         local-admin-multisite) echo "the local administrator is a super admin of a network" ;;
         push-keeps-pull-omissions) echo "a file push keeps what a pull left out, and still mirrors the rest" ;;
@@ -679,7 +680,8 @@ scenario_pseudonymize_shop() {
     expect_source_holds "${COMMON_SHOP_TABLES[@]}" abc_wc_orders abc_wc_order_addresses abc_wc_orders_meta
     local before status=0
     before=$(source_checksums)
-    pull_workstation || status=$?
+    # Verify that every password is locked when the developer opts out.
+    pull_workstation --local-admin none || status=$?
     expect_ok "pull succeeds" "$status"
     expect_output "Pull source database downloaded and pseudonymized"
     expect_output "Personal data was replaced in tables no pseudonymization rule covers"
@@ -865,17 +867,30 @@ login_status() { # site login password
     site_wp "$1" user check-password "$2" "$3" > /dev/null 2>&1 && echo 0 || echo "$?"
 }
 
+scenario_standalone_staging() {
+    seed source workstation
+    local status=0 library=/work/public/wp-content/uploads/2026/09
+    in_machine workstation sh -c "mkdir -p $library && printf original > $library/wpsb-photo.png"
+    pull_workstation --local-url https://staging.example.com || status=$?
+    expect_ok "standalone staging pull succeeds" "$status"
+    expect_eq "staging has no default administrator" \
+        "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'admin'")" 0
+    expect_eq "the existing image is unchanged" "$(in_machine workstation cat "$library/wpsb-photo.png")" original
+    expect_eq "the missing size gets a stand-in" "$(media_file workstation "$library" wpsb-photo-300x169.png)" "link to 300x170"
+}
+
 scenario_local_admin() {
     seed source workstation target-config
     local status=0
-    pull_workstation --skip-files || status=$?
-    expect_ok "pull succeeds" "$status"
-    expect_eq "standalone mode creates no account by default" \
+    pull_workstation --skip-files --local-admin none || status=$?
+    expect_ok "pull with --local-admin none succeeds" "$status"
+    expect_eq "explicit opt-out wins on a development URL" \
         "$(sql workstation "SELECT COUNT(*) FROM abc_users WHERE user_login = 'admin'")" 0
 
     status=0
-    pull_workstation --local-admin admin:admin || status=$?
-    expect_ok "pull with --local-admin succeeds" "$status"
+    pull_workstation || status=$?
+    expect_ok "standalone pull with a .test URL succeeds" "$status"
+    expect_output "Anyone who can reach this site"
     expect_output "Local administrator admin created"
     expect_eq "WordPress accepts admin / admin" "$(login_status workstation admin admin)" 0
     expect_eq "the account is an administrator" "$(site_wp workstation user get admin --field=roles)" administrator

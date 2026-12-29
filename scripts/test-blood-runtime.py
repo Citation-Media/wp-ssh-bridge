@@ -2,12 +2,15 @@
 """Exercise the actual CLI with offline SSH streams and interrupts."""
 
 import argparse
+import errno
 import gzip
 import os
 from pathlib import Path
+import pty
 import random
 import re
 import resource
+import shutil
 import signal
 import statistics
 import subprocess
@@ -183,6 +186,60 @@ def check_pull_probes(root, binary, env):
         expected = ["quick", "probe", "elementor", "acss"] if probe == "ok" else [
             "quick", "legacy", "probe", "network", "elementor", "bricks", "acss"]
         assert operations.read_text().split() == expected, (probe, operations.read_text())
+
+
+def terminal_run(root, binary, env, *args, status=0, **extra):
+    # A real terminal for output, never for input or confirmations.
+    reader, writer = pty.openpty()
+    try:
+        try:
+            result = subprocess.run([binary, *args], cwd=root, stdin=subprocess.DEVNULL,
+                                    stdout=writer, stderr=writer, timeout=10,
+                                    env={"TERM": "xterm", **env, **extra})
+        finally:
+            os.close(writer)
+        output = bytearray()
+        while True:
+            try:
+                chunk = os.read(reader, 4096)
+            except OSError as err:
+                if err.errno == errno.EIO:
+                    break
+                raise
+            if not chunk:
+                break
+            output.extend(chunk)
+    finally:
+        os.close(reader)
+    text = output.decode().replace("\r\n", "\n")
+    assert result.returncode == status, (args, text)
+    return text
+
+
+def check_terminal(root, binary, env):
+    page = terminal_run(root, binary, env, "pull", "-h")
+    assert "\x1b[" in page and "--skip-files" in page and "--db-password" not in page
+    page = terminal_run(root, binary, env, "pull", "--help", NO_COLOR="1")
+    assert "\x1b" not in page and "Privacy:" in page and "--local-admin" in page
+    assert "--allow-pseudonymized-push" not in page
+    dumb = terminal_run(root, binary, dict(env, TERM="dumb"), "push", "-h")
+    assert "\x1b" not in dumb and "--push-destination" in dumb
+    typo = terminal_run(root, binary, env, "pull", "--skip-fils=private", status=1)
+    assert "--skip-files" in typo and "private" not in typo
+    assert "'pull'" in terminal_run(root, binary, env, "pul", status=1)
+    assert "db-pull" in terminal_run(root, binary, env, "provider", "--help-all")
+    command = ["pull", "--skip-files", "--silent"]
+    run_env = dict(env, STATUS="0", SSH_CODE="0", NO_COLOR="1")
+    text = terminal_run(root, binary, run_env, *command)
+    assert re.findall(r"^\[(\d/\d)\]", text, re.M) == ["1/4", "2/4", "3/4", "4/4"], text
+    assert "Pull complete in " in text and "\x1b" not in text and "original_password" not in text
+    failed = terminal_run(root, binary, dict(run_env, STATUS="5"), *command, status=1)
+    assert "[2/4]" in failed and "[3/4]" not in failed and "Pull complete" not in failed
+    for shell in ("bash", "zsh", "fish"):
+        script = subprocess.check_output([binary, "completion", shell], cwd=root, env=env, timeout=10)
+        assert b"wp-ssh-bridge" in script and b"skip-files" in script and b"\x1b" not in script
+        if shutil.which(shell):
+            subprocess.run([shell, "-n"], input=script, check=True, timeout=10)
 
 
 def check_large_export(root, command, env):
@@ -362,7 +419,8 @@ def main():
             benchmark_export(root, env, [*binaries, args.binary.resolve()], args.guests, args.cycles, args.plugin)
         check_large_export(root, command, env)
         check_pull_probes(root, command[0], env)
-    print("All export stream, SSH cleanup and pull probe checks passed")
+        check_terminal(root, command[0], env)
+    print("All export stream, SSH cleanup, pull probe and terminal checks passed")
 
 
 if __name__ == "__main__":
