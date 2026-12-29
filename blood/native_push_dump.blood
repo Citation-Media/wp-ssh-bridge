@@ -17,7 +17,7 @@ priv fn push_export_command(s: Session) -> WPCommand
 // Keep SQL on the binary stdout pipe. IoChild drains diagnostics from
 // stderr concurrently and returns them separately when the command exits.
 priv fn push_export_stream(s: Session, argv: Vec<str>, file: u64)
-    needs { std.sys.Process, std.sys.Stdio, NativeIO } fails { HostError } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, NativeIO } fails { HostError } {
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
     let child = std.sys.spawn_io(tool_command(s.t.runtime.root, argv), options) catch {

@@ -125,7 +125,7 @@ priv fn receive_export(s: Session, dest: u64) -> ExportResult
 }
 
 priv fn stream_export(s: Session) -> ExportResult
-    needs { std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
     NativeIO.no_core()
     let path = s.dump.local
     discard_file(path)?
@@ -158,7 +158,7 @@ priv fn stream_export(s: Session) -> ExportResult
     }
 }
 
-priv fn report_export(report: Map<str, TableReport>) needs { std.sys.Stdio } {
+priv fn report_export(report: Map<str, TableReport>) needs { std.sys.Env, std.sys.Stdio } {
     let rows: u64 = 0
     let dropped: u64 = 0
     let uncovered: Vec<str> = []

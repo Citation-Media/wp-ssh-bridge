@@ -55,7 +55,7 @@ priv fn php_runtime(text: str) -> RemotePHP fails { HostError } {
 }
 
 priv fn php_probe(s: Session) -> (RemotePHP, str, str)
-    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
     let runtime = php_runtime(remote_tool(s, "pull", "${wp_start(s, "pull")}${php_runtime_script()}", "details")?)?
     let cd = "cd ${shell_word(remote_path(s.cfg, "pull"))} &&"
     let code = r#"$missing = array(); foreach (array("exec", "proc_open", "proc_close", "escapeshellarg") as $name) { if (!function_exists($name)) { $missing[] = $name; } } echo "reenable=", implode(",", $missing), "\n", "disable_functions=", ini_get("disable_functions"), "\n";"#
@@ -74,7 +74,7 @@ priv fn php_probe(s: Session) -> (RemotePHP, str, str)
     (runtime, missing.replace(",", ", "), std.text.join(keep, ","))
 }
 
-priv fn check_php(mut s: Session) needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+priv fn check_php(mut s: Session) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
     let (rt, missing, keep) = php_probe(s) catch {
         HostError { message } => fail HostError { message: "fatal: pull source PHP function check failed, so the CLI cannot confirm that PHP allows exec, proc_open, proc_close, escapeshellarg, which WP-CLI needs for wp db export: $message" }
     }

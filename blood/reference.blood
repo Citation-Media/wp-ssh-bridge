@@ -1,0 +1,199 @@
+namespace bridge
+
+// Keep the Go-compatible flag parser for transfers. Materialize the Blood
+// command tree only for documentation, completions and spelling errors.
+priv fn option_section(name: str) -> str {
+    if name.starts_with("push-") { return "Push target" }
+    if name.starts_with("db-") && name != "db-reset" { return "Target database" }
+    match name {
+        "destination" | "host" | "port" | "user" | "remote-path" | "remote-tmp-dir" => "SSH"
+        "skip-pseudonymize" | "allow-pseudonymized-push" | "local-admin" => "Privacy"
+        "local-wp-path" | "local-url" | "project-root" | "config-file" | "integration" | "provider" | "binary" => "Project"
+        _ => "Transfer"
+    }
+}
+
+priv fn option_choices(name: str) -> Vec<str> {
+    match name {
+        "integration" => ["ddev", "wp-env", "standalone"]
+        "db-reset" => ["database", "installation", "none"]
+        "direction" => ["pull", "push", "both"]
+        "kind" => ["provider", "hook", "all"]
+        _ => []
+    }
+}
+
+priv fn reference_flags(mut s: cli.Spec, id: cli.CmdId, command: str) {
+    for f in options(command, "") {
+        let key = f.name
+        if key == "y" { continue }
+        if command == "init" && (key is "skip-db" | "skip-files" | "skip-import") { continue }
+        if command != "pull" && (key is "local-admin" | "skip-pseudonymize") { continue }
+        if command != "push" && key == "allow-pseudonymized-push" { continue }
+        if command == "push" && (key is "skip-import" | "skip-placeholders" | "db-reset") { continue }
+        if command == "clone" && (key is "skip-placeholders" | "clone-images") { continue }
+        let role: cli.ArgRole = if f.boolean {
+            .Flag { short: if key == "yes" { "y" } else { "" } }
+        } else {
+            .Option { value_name: "VALUE", default: if f.initial.is_empty() { .None } else { .Some(f.initial.clone()) } }
+        }
+        let common = command is "init" | "pull" | "push" | "clone"
+        let section = if common { option_section(key) } else { "" }
+        let short = !common || (key is "silent" | "yes" | "skip-db" | "skip-files" | "skip-import" | "clone-images" | "integration") ||
+            (key == "destination" && command != "push") || (key == "push-destination" && command == "push")
+        let hidden = (command is "pull" | "clone") && section == "Push target"
+        let description = match key {
+            "skip-db" => "Transfer files only"
+            "skip-files" => "Transfer the database only"
+            "skip-import" => "Download the database without importing it"
+            "integration" => "WordPress runtime"
+            "destination" => if command == "push" { "Alias for --push-destination" } else { "SSH source, e.g. deploy@host or an SSH alias" }
+            "clone-images" => if command == "push" { "Allow deletion of remote uploads missing locally" } else { "Include uploads" }
+            "local-admin" => "Pseudonymized copy login:password or none. Defaults to admin:admin in DDEV, wp-env and standalone with a local development URL"
+            "db-reset" => "Remove tables missing from the dump after import"
+            "kind" => "YAML to generate"
+            "direction" => "Replacement direction"
+            "yes" => "Skip the DDEV confirmation prompt"
+            "silent" => "Use saved settings, environment and flags without prompting"
+            "push-destination" => "SSH target, e.g. deploy@host or an SSH alias"
+            "host" | "port" | "user" | "remote-path" | "remote-tmp-dir" => {
+                if command == "push" { "Alias for --push-$key" }
+                else { f.description.split(";")[0].clone() }
+            }
+            _ => f.description.clone()
+        }
+        let _ = cli.arg(mut s, id, key.clone(), if f.boolean { .Flag } else { .Maybe }, cli.Attrs {
+            role, section, hidden, short_help: short, help: description, choices: option_choices(key)
+        })
+    }
+}
+
+priv fn reference(width: u64) -> cli.Spec {
+    let s = cli.root("wp-ssh-bridge", "Sync WordPress databases and files over SSH.")
+    for (name, about) in [
+        ("init", "Configure a project and install DDEV provider files when needed.")
+        ("pull", "Copy a site locally. Personal data is replaced by default.")
+        ("push", "Overwrite files and database tables on the remote target.")
+        ("clone", "Copy a site to this host, keeping real data and all uploads.")
+        ("version", "Show the installed version.")
+    ] {
+        let id = cli.sub(mut s, cli.ROOT_CMD, name.clone(), about.clone())
+        reference_flags(mut s, id, name)
+    }
+    let domains = cli.sub(mut s, cli.ROOT_CMD, "domains", "Manage domain replacements.")
+    let add = cli.sub_aliased(mut s, domains, "add", ["configure"], "Add a domain replacement.")
+    reference_flags(mut s, add, "domains add")
+    let list = cli.sub(mut s, domains, "list", "Show configured replacements.")
+    reference_flags(mut s, list, "domains list")
+    let plugins = cli.sub(mut s, cli.ROOT_CMD, "plugins", "Manage blocked plugins.")
+    let remove = cli.sub(mut s, plugins, "remove", "Remove blocked plugins from a local site.")
+    reference_flags(mut s, remove, "plugins remove")
+    let _ = cli.arg(mut s, remove, "root", .Maybe, cli.Attrs {
+        role: .Positional { value_name: "WORDPRESS_ROOT" }, help: "Path to the WordPress installation"
+    })
+    let provider = cli.sub(mut s, cli.ROOT_CMD, "provider", "Manage the DDEV provider.")
+    for name in provider_commands() {
+        let about = match name {
+            "install" => "Regenerate DDEV provider files."
+            "generate" => "Print provider YAML."
+            _ => "Internal DDEV callback."
+        }
+        let id = cli.sub(mut s, provider, name.clone(), about)
+        if callback("provider $name") { cli.hide(mut s, id) }
+        reference_flags(mut s, id, "provider $name")
+    }
+    let completion = cli.sub(mut s, cli.ROOT_CMD, "completion", "Print a shell completion script.")
+    let _ = cli.arg(mut s, completion, "shell", .One, cli.Attrs {
+        role: .Positional { value_name: "SHELL" }, choices: ["bash", "zsh", "fish"], help: "Shell to configure"
+    })
+    let help = cli.sub(mut s, cli.ROOT_CMD, "help", "Show help for a command.")
+    let _ = cli.arg(mut s, help, "command", .Many, cli.Attrs {
+        role: .Positional { value_name: "COMMAND" }, help: "Command path, e.g. domains add"
+    })
+    s = cli.with_version(move s, build_version())
+    s = cli.with_wrap(move s, width)
+    cli.with_after_help(move s, "Examples:\n  wp-ssh-bridge help pull\n  wp-ssh-bridge pull --skip-files\n  wp-ssh-bridge domains list\n")
+}
+
+priv fn reference_page(topic: str, level: cli.HelpLevel, width: u64) -> str fails { CliError } {
+    let s = reference(width)
+    let id = cli.ROOT_CMD
+    if !topic.is_empty() {
+        for word in topic.split(" ") {
+            let .Some(child) = s.find_child(id, word) else {
+                fail CliError { message: "unknown help topic ${quoted(topic)}" }
+            }
+            id = child
+        }
+    }
+    cli.help(s, id, level)
+}
+
+priv fn completion_script(args: Vec<str>) -> str fails { CliError } {
+    let shell: cli.Shell = match args.get(1) ?? "" {
+        "bash" => .Bash
+        "zsh" => .Zsh
+        "fish" => .Fish
+        _ => fail CliError { message: "usage: wp-ssh-bridge completion {bash|zsh|fish}" }
+    }
+    if args.len() != 2 { fail CliError { message: "completion expects exactly one shell name" } }
+    cli.complete(reference(80), shell)
+}
+
+test "reference follows the command-specific flag set" {
+    let page = reference_page("pull", .Long, 80)?
+    assert page.contains("--local-admin") && !page.contains("--allow-pseudonymized-push")
+    assert reference_page("provider", .All, 80)?.contains("db-pull")
+    assert !reference_page("provider", .Long, 80)?.contains("db-pull")
+    assert completion_script(["completion", "bash"])?.contains("--skip-files")
+}
+
+// Give the CLI parser only the command path and the offending spelling.
+// In particular, never forward a password or an option's "=value".
+priv fn spelling(word: str) -> str {
+    let end = word.find("=") ?? word.len()
+    word[0..end].clone()
+}
+
+priv fn spelling_error(words: Vec<str>, fallback: str) -> CliError {
+    let _ = cli.matches(reference(80), words) catch {
+        u => return CliError { message: diagnostic(cli.show(move u)).trim_end().clone(), usage: true }
+    }
+    CliError { message: fallback.clone() }
+}
+
+priv fn help_level(token: str) -> cli.HelpLevel {
+    match token { "-h" => .Short, "--help-all" => .All, _ => .Long }
+}
+
+priv fn write_reference(topic: str, level: cli.HelpLevel)
+    needs { std.sys.Stdio, std.sys.Env } fails { CliError, std.sys.IoError } {
+    let columns = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? 80
+    let page = reference_page(topic, level, std.num.max(40, std.num.min(columns, 110)))?
+    if !terminal_color(1) { return std.sys.Stdio.write_out(page)? }
+    let out = ""
+    for line in page.lines() {
+        if line.ends_with(":") && !line.starts_with(" ") { out.push("\x1b[1;36m$line\x1b[0m\n") }
+        else { out.push("$line\n") }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+test "help respects option values, positional arguments and the option terminator" {
+    let tty = CliDisplay { interactive_help: true, interactive_errors: true }
+    let value = parse(["pull", "--local-url", "--help"], "", tty)?
+    assert value.help_level.is_none() && flag(value, "local-url") == "--help"
+    assert parse(["pull", "--", "--help"], "", tty)?.help_level.is_none()
+    assert parse(["plugins", "remove", "--", "-h"], "", tty)?.root == "-h"
+    assert parse(["pull", "--silent", "-h"], "", tty)?.help_level == .Some(.Short)
+    assert parse(["pull", "--help-all"], "", CliDisplay {})?.help_level == .Some(.All)
+    assert (try parse(["pull", "--help"], "", CliDisplay {})).is_err()
+}
+
+test "completion choices and command aliases match the parser" {
+    assert reference_page("domains configure", .Long, 80)? == reference_page("domains add", .Long, 80)?
+    let push = reference_page("push", .Long, 80)?
+    assert push.contains("--allow-pseudonymized-push") && !push.contains("--skip-pseudonymize")
+    assert (try completion_script(["completion", "unknown"])).is_err()
+    assert (try completion_script(["completion", "zsh", "extra"])).is_err()
+}

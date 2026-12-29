@@ -34,6 +34,8 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
 
     The local WordPress root defaults to the project directory. Set `local_wp_path` when WordPress lives in a subdirectory such as `web` or `public`.
 
+    Set `local_url` to your development address, for example `http://localhost:8888` for MAMP. This tells the CLI where to point the imported site and enables the [default login](/docs/pseudonymization#log-in-after-a-pull) after a pseudonymized import. Set `local_admin: none` for a shared site.
+
   </Tab>
   <Tab title="DDEV">
 
@@ -136,7 +138,7 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
     Plugins on the block list that are actually installed are deactivated and deleted through WP-CLI. Skipped in wp-env projects with mounts, where those directories are your own working tree.
   </Step>
   <Step title="Local administrator">
-    A pseudonymized pull leaves no production login that works, so in DDEV and wp-env the CLI creates an administrator with the login `admin` and the password `admin`. `local_admin` sets another account, `none` switches it off, and standalone mode creates one only when it is set. A failure is reported as a warning and does not fail the pull. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull).
+    After a pseudonymized import, DDEV and wp-env get a local administrator with the login `admin` and password `admin`. Standalone gets the same account for [recognized development URLs](/docs/pseudonymization#log-in-after-a-pull) such as `http://localhost:8888` or `https://shop.test`. Set `local_admin: none` to disable it or choose a private login before sharing the site. A failure to create the account produces a warning and the pull completes.
   </Step>
   <Step title="Page builder CSS">
     Page builders store generated CSS that still points at the old URLs after an import. The CLI rebuilds or clears it for Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi. [Page builder CSS](/docs/commands/clone#page-builder-css) lists the commands. Builders that are not installed are skipped silently. A failure is reported as a warning and does not fail the pull. Skip the step with `--skip-cache-rebuild`.
@@ -200,7 +202,7 @@ Some files are small and matter for the design, so they arrive for real:
 
 Images outside the media library's own directories, such as a plugin's avatars, always get a stand-in. Directories with form uploads and other private files are not even listed.
 
-A file that exists locally is never replaced. Every pull with files renews the stand-ins, and `--clone-images` replaces them with the real images. A push never sends them; see [Uploads after a pull without images](/docs/commands/push#uploads-after-a-pull-without-images).
+With uploads excluded, existing local media files stay in place, including on standalone staging sites. The placeholder step only fills gaps. Every pull with files renews the stand-ins, and `--clone-images` replaces them with the real images. A push never sends them; see [Uploads after a pull without images](/docs/commands/push#uploads-after-a-pull-without-images).
 
 Switch the stand-ins off with `--skip-placeholders`, `skip_placeholders: true`, or `WP_SSH_SKIP_PLACEHOLDERS=true`; the next pull with files then removes them too. A failure to create them is a warning and does not fail the pull.
 
@@ -225,7 +227,7 @@ The web server has to follow symbolic links. DDEV and wp-env do, and so does ngi
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the import. |
 | `--skip-placeholders` | Leave images the pull skips missing instead of creating [stand-ins](#placeholder-images). |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Defaults to `database` in DDEV and wp-env and `installation` in standalone mode. |
-| `--local-admin` | Administrator to create in the pseudonymized copy, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. |
+| `--local-admin` | Administrator to create in the pseudonymized copy, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV, wp-env and standalone with a recognized development URL. Otherwise defaults to `none`. |
 | `--skip-pseudonymize` | Transfer real personal data instead of [pseudonyms](/docs/pseudonymization), after a person types `real data` at a terminal. `--yes` and `--silent` do not answer this, and without a terminal the pull stops. |
 | `--force-scp` | Use the tar-over-SSH transport even when rsync is available. |
 | `--destination`, `--remote-path`, `--remote-tmp-dir` | Override the source for this run. `--destination` takes `user@host[:port]`, an `ssh://` URL, or a `~/.ssh/config` alias. |

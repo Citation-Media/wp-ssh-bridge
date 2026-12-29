@@ -52,7 +52,7 @@ push_url: "https://staging.example.com"        # strongly recommended
 
 # --- Local side ---
 local_wp_path: "."                             # relative to the project root
-local_url: "https://example.ddev.site"         # only to override what is detected
+local_url: "https://example.ddev.site"         # set the destination URL for standalone
 clone_images: false                            # include wp-content/uploads on pull
 skip_placeholders: false                       # no stand-ins for images left out of a pull
 skip_search_replace: false
@@ -117,7 +117,7 @@ Never put `clone_db_password` or private `local_admin` credentials in a committe
 | Key | Environment variable | Purpose |
 | --- | --- | --- |
 | `local_wp_path` | `WP_SSH_LOCAL_WP_PATH` or `WP_SSH_PULL_LOCAL_WP_PATH` | Local WordPress root, relative to the project. Set it when WordPress lives in `web`, `public`, or similar. |
-| `local_url` | `WP_SSH_PULL_LOCAL_URL` | Local URL for the post-pull search-replace. Only needed to override the detected value. For `clone`, the target site URL; without it or a pull domain mapping, the clone keeps the source URL. |
+| `local_url` | `WP_SSH_PULL_LOCAL_URL` | Local URL for search-replace. DDEV and wp-env detect it. In standalone mode this setting also controls the [default login](/docs/pseudonymization#log-in-after-a-pull). For `clone`, the target site URL; without it or a pull domain mapping, the clone keeps the source URL. |
 | `clone_images` | `WP_SSH_PULL_CLONE_IMAGES` | Include `wp-content/uploads` during a pull. Defaults to `false`. When `true`, a push also deletes uploads on the target that are missing locally. |
 | `skip_placeholders` | `WP_SSH_SKIP_PLACEHOLDERS` | Leave images a pull skips missing instead of creating [stand-ins](/docs/commands/pull#placeholder-images). |
 | `skip_search_replace` | `WP_SSH_PULL_SKIP_SEARCH_REPLACE`, `WP_SSH_PUSH_SKIP_SEARCH_REPLACE` | Skip URL replacement after a pull or push. |
@@ -151,7 +151,7 @@ See [Pseudonymization](/docs/pseudonymization) for what these do.
 | --- | --- | --- |
 | `skip_pseudonymize` | `WP_SSH_SKIP_PSEUDONYMIZE` | Pull real personal data, after a person types `real data` at a terminal. |
 | `pseudonymize_email_domain` | `WP_SSH_PSEUDONYMIZE_EMAIL_DOMAIN` | Domain of the pseudonymous addresses. Defaults to `example.invalid`. |
-| `local_admin` | `WP_SSH_LOCAL_ADMIN` | Administrator a pseudonymized pull creates, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull). |
+| `local_admin` | `WP_SSH_LOCAL_ADMIN` | Administrator a pseudonymized pull creates, as `login:password`, or `none`. Defaults to `admin:admin` in DDEV, wp-env and standalone with a recognized development URL. Otherwise defaults to `none`. See [Log in after a pull](/docs/pseudonymization#log-in-after-a-pull). |
 | `pseudonymize_keep_user_ids` | `WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS` | Comma-separated user IDs to leave untouched. |
 | `pseudonymize_keep_fields` | `WP_SSH_PSEUDONYMIZE_KEEP_FIELDS` | Comma-separated `table.column` or `table.meta_key` that only the email scan may touch, for [what the site needs as it is](/docs/pseudonymization#what-stays-on-purpose). |
 | `pseudonymize_keep_text` | `WP_SSH_PSEUDONYMIZE_KEEP_TEXT` | Comma-separated values to leave alone, such as a brand or a hotline. Email addresses are not allowed. |

@@ -108,12 +108,16 @@ priv fn execute_project(c: Call, t: Transfer, rt: Runtime, cfg: Config, defaults
             validate_target(cfg, "pull", true)?
             if c.command == "clone" { validate_clone_db(cfg, !enabled(c, "skip-files"))? }
             prepare(c, rt, cfg, defaults)?
+            let start = std.sys.Clock.now()
             pull(c, t, cfg, lock)?
+            transfer_finished(t, if t.clone { "Clone" } else { "Pull" }, start)
         }
         "push" => {
             validate_target(cfg, "push", true)?
             prepare(c, rt, cfg, defaults)?
+            let start = std.sys.Clock.now()
             push(c, t, cfg)?
+            transfer_finished(t, "Push", start)
         }
         "domains add" => {
             save(rt, cfg, defaults)?

@@ -37,6 +37,50 @@ func runCreateLocalAdmin(t *testing.T, overrides string, cfg Config, mode runtim
 	return string(contents), combined.String()
 }
 
+func TestLocalAdminDevelopmentURL(t *testing.T) {
+	for _, raw := range []string{
+		"http://localhost:8888/site", "localhost:8888", "127.0.0.1",
+		"http://[::1]:8080/", "projekt.local", "HTTPS://Shop.DEMO.TEST/path",
+		"https://projekt.ddev.site:443", "http://demo.local/wordpress/",
+	} {
+		if !localAdminDevelopmentURL(raw) {
+			t.Errorf("expected a development URL: %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		"", "https://staging.example.com", "https://localhost.example.com",
+		"https://projekt.test.example.com", "https://evil.localhost", "https://ddev.site",
+		"https://notddev.site", "https://example.com/path/.test", "https://example.com?next=project.local",
+		"https://localhost@evil.com", "https://evil.com@localhost", "https://foo..test",
+		"https://.test", "https://-a.local", "https://localhost:",
+		"localhost:0", "localhost:65536", "localhost:bad",
+		"https://bad:80:90.test", "http://[localhost]", "//example.test",
+		"ftp://example.test", "https://bad\\name.local", "http://127.0.0.12",
+		"https://project.test/%zz",
+	} {
+		if localAdminDevelopmentURL(raw) {
+			t.Errorf("unexpected development URL: %q", raw)
+		}
+	}
+}
+
+func TestStandaloneLocalAdminOverrides(t *testing.T) {
+	cfg := Config{LocalWPPath: ".", LocalURL: "http://localhost:8888/blog"}
+	calls, output := runCreateLocalAdmin(t, "", cfg, modeStandalone)
+	if !strings.Contains(calls, "'user_login' => 'admin'") || !strings.Contains(output, "Anyone who can reach") {
+		t.Fatalf("default account or warning missing: %s %s", calls, output)
+	}
+	cfg.LocalAdmin = "none"
+	if calls, _ := runCreateLocalAdmin(t, "", cfg, modeStandalone); calls != "" {
+		t.Errorf("disabled account: %s", calls)
+	}
+	cfg.LocalAdmin = "dev:private"
+	calls, output = runCreateLocalAdmin(t, "", cfg, modeStandalone)
+	if !strings.Contains(calls, "'user_login' => 'dev'") || strings.Contains(output, "private") || strings.Contains(output, "admin / admin") {
+		t.Fatalf("incorrect custom account: %s %s", calls, output)
+	}
+}
+
 func TestCreateLocalAdminByRuntimeAndSetting(t *testing.T) {
 	for name, test := range map[string]struct {
 		setting string

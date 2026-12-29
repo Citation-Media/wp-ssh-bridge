@@ -89,7 +89,7 @@ Less common keys, all optional:
 pull_port: "2222"                       # split-form port when not using a destination; push_port for the target
 pull_remote_tmp_dir: "/tmp"             # where the dump is written on the source host;
 push_remote_tmp_dir: "/tmp"             # push_remote_tmp_dir for the target. Change when /tmp is small or noexec
-local_url: "http://example.local"       # local URL for search-replace; only to override what DDEV/wp-env detect
+local_url: "http://example.local"       # local URL for search-replace and the standalone default login
 plugin_remove_file: ".wp-ssh-plugins.txt"  # extra plugin slugs to remove on pull, one per line
 provider: "wp-ssh"                      # DDEV provider name; DDEV only
 ```
@@ -221,7 +221,7 @@ Use these only when the user needs a partial or special operation:
 --skip-maintenance-mode  do not enable WordPress maintenance mode around the import
 --skip-cache-rebuild     skip page builder CSS rebuild (config skip_cache_rebuild, env WP_SSH_SKIP_CACHE_REBUILD)
 --db-reset <mode>        pull and clone: tables to remove after the import when the dump lacks them: database, installation, or none (config db_reset, env WP_SSH_DB_RESET)
---local-admin <value>    pull only: administrator to create in a pseudonymized copy, login:password or none; default admin:admin in DDEV and wp-env, none in standalone (config local_admin, env WP_SSH_LOCAL_ADMIN)
+--local-admin <value>    pull only: administrator to create in a pseudonymized copy, login:password or none; default admin:admin in DDEV, wp-env and standalone with a recognized development URL, otherwise none (config local_admin, env WP_SSH_LOCAL_ADMIN)
 --force-scp              use the tar-over-SSH transport even when rsync exists
 --yes, -y                skip the confirmation prompt of a direct DDEV run
 --silent                 no prompts; take every value from config, environment, and flags
@@ -239,7 +239,7 @@ Flags that select where things are, accepted by init, pull, clone, and push:
 --port, --push-port         split-form SSH ports when not using a destination
 --remote-tmp-dir <dir>      temp dir on the source host; --push-remote-tmp-dir for the target
 --local-wp-path <dir>       local WordPress root, relative to the project root or absolute
---local-url <url>           local URL for search-replace, overrides the detected one
+--local-url <url>           local URL for search-replace and the standalone default login
 --plugin-remove-file <path> project plugin block list
 ```
 

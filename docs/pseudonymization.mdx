@@ -134,22 +134,22 @@ Legally this is pseudonymization, not anonymization: user IDs, order dates, and 
 
 ## Log in after a pull
 
-All passwords are replaced and logins are renamed, so nobody can sign in with production credentials. In DDEV and wp-env, the pull therefore creates a local administrator, with the login `admin` and the password `admin`. On multisite it is a super admin.
+After a pseudonymized database import, the original logins usually no longer work. In DDEV and wp-env the CLI creates a local administrator with the login `admin` and password `admin`. On multisite this account is a super admin.
 
-Choose another account, or switch it off:
+Standalone gets the same default when the host in `local_url` is `localhost`, `127.0.0.1`, `[::1]`, or a name ending in `.local`, `.test`, or `.ddev.site`. For example, `http://localhost:8888/shop` and `https://shop.local` both qualify. You can also set the URL with `--local-url` or `WP_SSH_PULL_LOCAL_URL`. With a missing or unrecognized URL, including `https://staging.example.com`, the CLI creates no account by default. It never uses the imported database URL or a domain mapping for this decision.
+
+An explicit `local_admin` setting takes precedence in every environment.
 
 ```yaml title=".ddev/wp-ssh.yaml or .wp-ssh.yaml"
 local_admin: "dev:local-password"   # or "none"
 ```
-
-In standalone mode, no account is created unless you set `local_admin`, because the directory may be the web root of a server others can reach. Set it there only when the site runs on your own machine.
 
 - Only a pseudonymized pull creates the account. A pull of real data keeps its own logins, and a [clone](/docs/commands/clone) may become the live site.
 - An existing account with the same login stays as it is, such as one you kept with `pseudonymize_keep_user_ids`.
 - When you push a pseudonymized copy with `--allow-pseudonymized-push`, the account arrives without a working password, so `admin` / `admin` never opens the target.
 
 :::warning[Sharing the local site]
-Anyone who can reach the site can sign in with `admin` / `admin`, for example through `ddev share`. Set your own password with `local_admin` before you share it.
+A development URL can still be reachable by others, for example through `ddev share`. Anyone with access can use `admin` / `admin`. Set `local_admin: none` or choose private credentials before the pull. If the account already exists, change its password before sharing the site.
 :::
 
 To sign in as a pseudonymized user instead, set a password for it. User 1 has the login `user-1`:
@@ -201,7 +201,7 @@ pseudonymize_rules:
 | | `pseudonymize_keep_fields` | `WP_SSH_PSEUDONYMIZE_KEEP_FIELDS` | Comma-separated `table.column` or `table.meta_key` to [protect](#what-stays-on-purpose). |
 | | `pseudonymize_keep_text` | `WP_SSH_PSEUDONYMIZE_KEEP_TEXT` | Comma-separated values to leave alone, such as a brand or a hotline. |
 | | `pseudonymize_rules` | | Rules for your own tables, as above. |
-| `--local-admin` | `local_admin` | `WP_SSH_LOCAL_ADMIN` | The [local administrator](#log-in-after-a-pull) as `login:password`, or `none`. Defaults to `admin:admin` in DDEV and wp-env and to `none` in standalone mode. |
+| `--local-admin` | `local_admin` | `WP_SSH_LOCAL_ADMIN` | The [local administrator](#log-in-after-a-pull) as `login:password`, or `none`. Defaults to `admin:admin` in DDEV, wp-env and standalone with a recognized development URL. Otherwise defaults to `none`. |
 | `--allow-pseudonymized-push` | `allow_pseudonymized_push` | `WP_SSH_ALLOW_PSEUDONYMIZED_PUSH` | Let a push overwrite the target with pseudonyms. |
 
 ## Pushing a pseudonymized copy

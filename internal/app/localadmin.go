@@ -5,24 +5,58 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 const (
 	// localAdminOption holds the login of the account a pull created, so a push can tell it
 	// from a real account of the same name.
-	localAdminOption = "wp_ssh_bridge_local_admin"
-	localAdminNone   = "none"
-	// A pull creates this account only in DDEV and wp-env, which serve this machine. A
-	// standalone directory may be the web root of a reachable server.
+	localAdminOption  = "wp_ssh_bridge_local_admin"
+	localAdminNone    = "none"
 	defaultLocalAdmin = "admin:admin"
 	// lockedPassword is no hash, so WordPress accepts no password for it.
 	lockedPassword = "!pseudonymized"
 )
 
+var developmentHostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 var localAdminName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
+
+// Only the configured destination can opt standalone into the default.
+// The imported database can still contain the source site's URL.
+func localAdminDevelopmentURL(raw string) bool {
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.Contains(raw, "@") ||
+		strings.HasSuffix(u.Host, ":") || strings.ContainsAny(raw, " \\\t\r\n") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		return host == "::1"
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !developmentHostLabel.MatchString(label) {
+			return false
+		}
+	}
+	host = strings.ToLower(host)
+	return host == "localhost" || host == "127.0.0.1" ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".test") || strings.HasSuffix(host, ".ddev.site")
+}
 
 func validLocalAdminLogin(login string) bool {
 	// The allowed characters are ASCII. Checking the byte length separately
@@ -49,7 +83,8 @@ func (cfg Config) localAdminCredentials() (login string, password string, err er
 // so a failure is only a warning.
 func (a *App) createLocalAdmin(ctx context.Context, root string, cfg Config, mode runtimeMode) {
 	explicit := cfg.LocalAdmin != ""
-	if !explicit && (mode == modeDDEV || mode == modeWPEnv) {
+	if !explicit && (mode == modeDDEV || mode == modeWPEnv ||
+		mode == modeStandalone && localAdminDevelopmentURL(cfg.LocalURL)) {
 		cfg.LocalAdmin = defaultLocalAdmin
 	}
 	login, password, err := cfg.localAdminCredentials()
@@ -95,7 +130,7 @@ func (a *App) createLocalAdmin(ctx context.Context, root string, cfg Config, mod
 		return
 	}
 	if cfg.LocalAdmin == defaultLocalAdmin {
-		a.UI.Info("Log in with %s / %s. Choose another account with local_admin, or none to switch this off.", login, password)
+		a.UI.Warning("Log in with %s / %s. Anyone who can reach this site can sign in as administrator. Change the password before sharing the site.", login, password)
 	} else {
 		a.UI.Info("Log in as %s with the password from local_admin.", login)
 	}

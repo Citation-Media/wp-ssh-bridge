@@ -37,7 +37,7 @@ priv fn push_cache_write(s: Session, url: str) needs { std.sys.Fs, NativeIO } fa
 }
 
 priv fn push_site_url(s: Session) -> str
-    needs { std.sys.Stdio, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     for name in ["home", "siteurl"] {
         let reply = remote_wp(s, WPCommand { side: "remote", mode: "output", args: ["option", "get", name.clone()] }) ?? ""
         if !trim_space(reply).is_empty() { return trim_site_url(reply) }

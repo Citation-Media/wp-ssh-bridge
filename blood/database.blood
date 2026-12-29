@@ -41,7 +41,7 @@ priv fn cleanup_dump(label: str) needs { Platform } {
     }
 }
 
-priv fn database_pull(cfg: Config, lock: std.sync.Mutex<Session>) needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+priv fn database_pull(cfg: Config, lock: std.sync.Mutex<Session>) needs { std.sys.Env, Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
     send("prepare-dump", "pull")?
     // No source dump may exist on either machine in this branch.
     if value(cfg, "skip_pseudonymize") != "true" {

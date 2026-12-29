@@ -17,15 +17,40 @@ priv fn step(key: str) needs { Platform } fails { HostError } {
 priv fn quoted(s: str) -> str { quote_yaml(s) }
 
 priv fn run(args: Vec<str>) needs { NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError, CliError, ConfigError, std.sys.IoError } {
-    let (cmd, _) = command_name(args)?
-    if cmd == "help" {
-        std.sys.Stdio.write_out(help())?
-        return
+    let first = args.get(0) ?? "help"
+    let display = CliDisplay {
+        interactive_help: std.sys.Stdio.is_tty(1), interactive_errors: std.sys.Stdio.is_tty(2)
+    }
+    if first is "--version" | "-V" { return std.sys.Stdio.write_out("${build_details()}\n")? }
+    if first == "help" && args.len() > 1 {
+        if args[1] is "-h" | "--help" | "--help-all" { return write_reference("help", help_level(args[1]))? }
+        let topic = std.text.join(args[1..args.len()].to_vec(), " ")
+        return write_reference(topic, .Long)?
+    }
+    if first is "help" | "-h" | "--help" | "--help-all" {
+        if display.interactive_help || first == "--help-all" { return write_reference("", help_level(first))? }
+        return std.sys.Stdio.write_out(help())?
+    }
+    if first is "provider" | "domains" | "plugins" | "completion" {
+        let sub = args.get(1) ?? ""
+        if sub is "-h" | "--help" | "--help-all" { return write_reference(first, help_level(sub))? }
+        if first == "completion" { return std.sys.Stdio.write_out(completion_script(args)?)? }
+    }
+    let (cmd, _) = command_name(args) catch {
+        CliError { message, .. } => {
+            if display.interactive_errors && message.starts_with("unknown ") {
+                let words: Vec<str> = [spelling(first)]
+                if first is "domains" | "provider" { words.push(spelling(args[1])) }
+                fail spelling_error(words, message)
+            }
+            fail CliError { message }
+        }
     }
     let binary = if cmd is "init" | "pull" | "push" | "clone" | "provider install" | "domains add" {
         std.sys.Process.self_path() ?? ""
     } else { "" }
-    let c = parse(args, binary)?
+    let c = parse(args, binary, display)?
+    if c.help_level is .Some(level) { return write_reference(c.command, level)? }
     match c.command {
         "version" => {
             let v = if enabled(c, "short") { build_version() } else { build_details() }
@@ -51,15 +76,15 @@ pub fn main() -> u8 {
         } catch {
             CliError { message, usage } => {
                 if usage { std.sys.Stdio.eprintln(message) }
-                else { std.sys.Stdio.eprintln("Error: ${diagnostic(message)}") }
+                else { report_error(message) }
                 1
             }
             ConfigError { message } => {
-                std.sys.Stdio.eprintln("Error: ${diagnostic(message)}")
+                report_error(message)
                 1
             }
             HostError { message } => {
-                if !message.is_empty() { std.sys.Stdio.eprintln("Error: ${diagnostic(message)}") }
+                if !message.is_empty() { report_error(message) }
                 1
             }
             std.sys.IoError { .. } => {
@@ -71,8 +96,8 @@ pub fn main() -> u8 {
 }
 
 test "push aliases and clone guards" {
-    let c = parse(["push", "-y", "--yes=false", "-y", "--host=site"], "bridge")?
+    let c = parse(["push", "-y", "--yes=false", "-y", "--host=site"], "bridge", CliDisplay {})?
     assert enabled(c, "yes")
     assert flag(c, "host") == "site"
-    assert (try parse(["clone", "--skip-pseudonymize"], "bridge")).is_err()
+    assert (try parse(["clone", "--skip-pseudonymize"], "bridge", CliDisplay {})).is_err()
 }

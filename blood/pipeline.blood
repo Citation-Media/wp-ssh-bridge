@@ -18,7 +18,7 @@ priv fn post_pull(t: Transfer, cfg: Config) needs { Platform, std.sys.Fs } fails
 }
 
 priv fn pull(c: Call, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
-    needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError } {
+    needs { std.sys.Env, Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError } {
     let clone = t.clone
     let database = t.database
     let files = t.files
@@ -27,15 +27,19 @@ priv fn pull(c: Call, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
     if !database && !files { return }
 
     if !clone { confirm_real_data(cfg)? }
+    let log = progress(t, false)
+    phase(mut log, "Check local and remote environments")
     preflight(t, cfg, "pull")?
     step("transport-pull")?
     // Capture the previous installation before replacing wp-config.php.
     if importing { step(if clone { "read-target" } else { "read-prefix" })? }
     if database {
+        phase(mut log, if clone || value(cfg, "skip_pseudonymize") == "true" { "Download database" } else { "Download and pseudonymize database" })
         if !clone { warn_data(cfg)? }
         database_pull(cfg, lock)?
     }
     if files {
+        phase(mut log, "Sync WordPress files")
         sync_files(t, cfg, false)?
         if !clone {
             step("placeholders")?
@@ -50,11 +54,13 @@ priv fn pull(c: Call, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
     let active = enable_maintenance(.Local, importing && !enabled(c, "skip-maintenance-mode"), clean)?
     defer disable_maintenance(active)
     if importing {
+        phase(mut log, "Import database")
         let plan = plan_import(t, cfg)?
         send("import", std.json.encode(plan))?
     } else {
         clear_prefix()?
     }
+    phase(mut log, "Finish local setup")
     post_pull(t, cfg)?
     if importing {
         if !clone { local_admin(t.runtime.mode, cfg)? }
@@ -62,29 +68,36 @@ priv fn pull(c: Call, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
     }
 }
 
-priv fn push(c: Call, t: Transfer, cfg: Config) needs { Platform } fails { HostError, ConfigError } {
+priv fn push(c: Call, t: Transfer, cfg: Config) needs { Platform, std.sys.Stdio, std.sys.Env } fails { HostError, ConfigError } {
     let database = t.database
     let files = t.files
     if !database && !files { return }
+    let log = progress(t, true)
+    phase(mut log, "Check local and remote environments")
     preflight(t, cfg, "push")?
     step("transport-push")?
     if database { step("check-prefix")? }
     let active = enable_maintenance(.Remote, !enabled(c, "skip-maintenance-mode"), false)?
     defer disable_maintenance(active)
     if database {
+        phase(mut log, "Export and upload database")
         // Only a DDEV callback is entitled to reuse an existing dump.
         step("discard-dump")?
         database_push(cfg)?
     }
-    if files { sync_files(t, cfg, true)? }
+    if files {
+        phase(mut log, "Sync WordPress files")
+        sync_files(t, cfg, true)?
+    }
     if database {
+        phase(mut log, "Finish remote setup")
         post_push(cfg)?
         rebuild_caches(.Remote, cfg)
     }
 }
 
 priv fn provider_step(command: str, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
-    needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError, CliError } {
+    needs { std.sys.Env, Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError, CliError } {
     match command {
         "provider info" => {}
         "provider auth" => preflight(t, cfg, "auth")?

@@ -1,0 +1,69 @@
+namespace bridge
+
+// Transfers are not byte-linear. Report the phases we actually enter, with
+// no cursor movement, background refresh or output in redirected logs.
+@derive(Copy)
+priv struct Progress {
+    current: u64 = 0
+    total: u64
+    color: bool
+    visible: bool
+}
+
+priv fn phase_count(t: Transfer, pushing: bool) -> u64 {
+    let count: u64 = 1 // preflight
+    if t.files { count += 1 }
+    if t.database { count += 1 }
+    if !pushing && t.importing { count += 1 }
+    if !pushing || t.database { count += 1 } // post-transfer tasks
+    count
+}
+
+priv fn progress(t: Transfer, pushing: bool) -> Progress needs { std.sys.Stdio, std.sys.Env } {
+    let p = Progress {
+        total: phase_count(t, pushing), color: terminal_color(1), visible: std.sys.Stdio.is_tty(1)
+    }
+    if p.visible {
+        let operation = if pushing { "Push" } else if t.clone { "Clone" } else { "Pull" }
+        let scope = if !t.database { "files" } else if !t.files { "database" } else { "database + files" }
+        let title = "$operation  ·  ${t.runtime.mode}  ·  $scope"
+        let line = if p.color { "\x1b[1m$title\x1b[0m" } else { title }
+        std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => p.visible = false }
+    }
+    p
+}
+
+priv fn phase(mut p: Progress, title: str) needs { std.sys.Stdio } {
+    if !p.visible { return }
+    p.current += 1
+    let label = "[${p.current}/${p.total}] $title"
+    let line = if p.color { "\x1b[1;36m$label\x1b[0m" } else { label }
+    std.sys.Stdio.write_out("\n$line\n") catch { std.sys.IoError { .. } => p.visible = false }
+}
+
+priv fn elapsed_time(ns: u64) -> str {
+    let tenths = ns / 100000000
+    if tenths < 1 { return "<0.1s" }
+    if tenths < 600 { return "${tenths / 10}.${tenths % 10}s" }
+    "${tenths / 600}m ${(tenths / 10) % 60}s"
+}
+
+priv fn transfer_finished(t: Transfer, operation: str, start: u64)
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    if !std.sys.Stdio.is_tty(1) || (!t.database && !t.files) { return }
+    ui("success", "$operation complete in ${elapsed_time(std.sys.Clock.now() - start)}")
+}
+
+test "transfer phase counts reflect skipped work" {
+    let rt = Runtime { mode: "standalone", root: "/project" }
+    for (command, option, count) in [
+        ("pull", "--silent", 5u64), ("pull", "--skip-import", 4u64), ("pull", "--skip-db", 3u64)
+        ("clone", "--skip-files", 4u64), ("push", "--skip-db", 2u64), ("push", "--skip-files", 3u64)
+    ] {
+        let c = parse([command.clone(), option.clone()], "", CliDisplay {})?
+        assert phase_count(transfer(c, rt, rt.root), command == "push") == count
+    }
+    assert elapsed_time(0) == "<0.1s"
+    assert elapsed_time(4370000000) == "4.3s"
+    assert elapsed_time(63000000000) == "1m 3s"
+}
