@@ -1,50 +1,39 @@
 ---
 title: Introduction
-description: wp-ssh-bridge is a single binary that pulls, pushes, and clones WordPress databases and files over plain SSH, so you get a fresh copy of the live site whenever you need one.
+description: Choose the right workflow to refresh a local WordPress site, pseudonymize an existing copy, deploy to staging, or migrate to a new host.
 sidebar:
   icon: book-open
 ---
 
-`wp-ssh-bridge` moves a WordPress site between an SSH host and your machine. It exports the database with WP-CLI, syncs the files with rsync, rewrites URLs for the new environment, and strips what should never leave production. It runs from your laptop or a CI runner and needs nothing installed on the server beyond SSH and PHP.
+`wp-ssh-bridge` is a command-line tool for working with WordPress sites over SSH. Use it to reproduce a production issue locally, send a fix to staging, or move an entire site. If you already have a database backup installed, you can replace personal data locally without an SSH connection.
 
-It exists for one recurring chore: **getting a current copy of the live site into a local environment, again and again**, without a ritual of manual exports, plugin uninstalls, and search-replace commands.
+## Choose a workflow
 
-## Who it is for
+| What you need | Command | Where to run it |
+| --- | --- | --- |
+| Refresh a development site with current content and pseudonymized customer records. | [`pull`](/docs/commands/pull) | Standalone, DDEV, wp-env |
+| Preview changes to personal data in an existing development database. | [`pseudonymize`](/docs/commands/pseudonymize) | Standalone, DDEV, wp-env |
+| Send files, a database, or both to a remote target. | [`push`](/docs/commands/push) | Standalone, DDEV |
+| Migrate a site with its original accounts, orders, uploads, and plugins. | [`clone`](/docs/commands/clone) | Standalone on the destination host |
 
-<CardGroup cols={3}>
-  <Card title="Daily clones" icon="refresh-cw">
-    Refresh your DDEV or wp-env project from production before every feature, bugfix, or client demo. One command, a coffee, done.
-  </Card>
-  <Card title="Site migrations" icon="truck">
-    Move a site from one host to another with `clone`. Uploads, plugins, and `wp-config.php` come along, and the target database credentials are written for you.
-  </Card>
-  <Card title="Staging pushes" icon="upload">
-    Push a local database and file tree to a staging server, with URL rewrites on the target and maintenance mode while it runs.
-  </Card>
-</CardGroup>
-
-:::tip[Nothing to install on the server]
-The remote host needs SSH key access, PHP, and ideally WP-CLI. If `wp` is missing or broken there, the CLI downloads a `wp-cli.phar` into the remote temp directory and reuses it on later runs.
+:::tip[Working on a store?]
+A default pull keeps orders linked to their customers while replacing identifying details. Use [the coverage guide](/docs/pseudonymization) to check which fields change and how to handle custom tables. To deploy a theme fix without overwriting staging orders, [push files only](/docs/commands/push#a-safe-staging-workflow) with `--skip-db`.
 :::
 
 ## What a pull does for you
 
-- Runs preflight checks before touching anything: SSH access, remote path, temp directory, WP-CLI on both sides, and whether the local files are writable.
-- Exports the remote database with WP-CLI, downloads it, imports it locally, and removes the remote dump.
-- Mirrors the WordPress files with rsync, or a tar-over-SSH fallback when rsync is missing, while skipping caches, backups, logs, `.git`, and uploads unless you ask for media.
-- Rewrites the site URL, multisite domains, and hard-coded `wp-config.php` constants for the local environment.
-- Deactivates and deletes plugins that only belong on production, such as caching, security, and backup tools, using a built-in block list you can extend.
-- Puts the local site into maintenance mode from the import until the cleanup is done, and takes it out again even when something fails.
+After [initial setup](/docs/quickstart), run this from your project directory when you need fresh content. Back up any local changes you want to keep. A pull can replace local tables and delete files.
 
-See [How it works](/docs/how-it-works) for the full pipeline and the safety rules behind it.
+```bash
+wp-ssh-bridge pull --silent
+```
 
-## Three commands
+1. **Check the connection.** The CLI checks SSH access, paths, permissions, and WP-CLI. The [host requirements](/docs/installation#requirements) also cover database export tools.
+2. **Stream the database.** The default pull filters the export in memory as it arrives over SSH. It writes the filtered result locally and leaves the source database unchanged.
+3. **Sync the files.** The CLI skips caches, backups, logs, and most uploads. [Image placeholders](/docs/commands/pull#placeholder-images) keep layouts in proportion without a full media download.
+4. **Adapt the site.** The CLI updates URLs and multisite domains, imports the database, removes [blocked plugins](/docs/troubleshooting/blocked-plugins) locally, and rebuilds supported page builders’ CSS.
 
-| Command | What it does | Runs in |
-| --- | --- | --- |
-| [`pull`](/docs/commands/pull) | Copies the remote site into your local environment as a development copy. | Standalone, DDEV, wp-env |
-| [`push`](/docs/commands/push) | Uploads your local database and files to a remote target and rewrites URLs there. | Standalone, DDEV |
-| [`clone`](/docs/commands/clone) | Copies a live site into a plain directory as a live-ready WordPress site for its new host. | Standalone only |
+See [How it works](/docs/how-it-works) for the exact sequence and the differences between direct and native DDEV pulls.
 
 ## Three runtimes, one binary
 
@@ -60,7 +49,7 @@ The CLI detects where it runs and adapts. You never pick a mode by hand unless a
 
 <CardGroup cols={2}>
   <Card title="Quickstart" href="/docs/quickstart" icon="rocket">
-    From zero to a pulled site in five minutes.
+    Install the CLI, connect to a source, and verify your first pull.
   </Card>
   <Card title="Installation" href="/docs/installation" icon="download">
     Install script, manual downloads, per-project versus global installs.

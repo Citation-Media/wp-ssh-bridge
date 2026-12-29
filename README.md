@@ -1,6 +1,8 @@
 # WP SSH Bridge
 
-`wp-ssh-bridge` is a Blood CLI that pulls and pushes WordPress databases and files over SSH, for hosts that offer nothing but SSH. It is a single binary on your machine and works with DDEV, wp-env, or a standalone WordPress checkout.
+Refresh a local WordPress site from production over SSH. By default, `wp-ssh-bridge pull` replaces personal data during download, rewrites URLs, and creates lightweight placeholders for missing images. It works with DDEV, wp-env, and standalone WordPress.
+
+Already imported a backup? Preview the same filter with `wp-ssh-bridge pseudonymize`. Use `push` to send changes to staging or `clone` to migrate a site with its original data.
 
 ## Documentation
 

@@ -1,6 +1,6 @@
 # @citation-media/wp-ssh-bridge
 
-Pull, push, and clone WordPress databases and files over plain SSH, for DDEV, wp-env, or any local checkout.
+Refresh a WordPress development copy over SSH. A default pull replaces personal data, rewrites URLs, and creates placeholders for missing images. Use `pseudonymize` to preview the same filter on an imported backup, `push` to deploy to staging, or `clone` to migrate a live site.
 
 This package installs the `wp-ssh-bridge` binary for your platform. It is published under the `@citation-media` scope; the command it provides is `wp-ssh-bridge`. Add it to a project so everyone on the team runs the same version, pinned by your lockfile:
 

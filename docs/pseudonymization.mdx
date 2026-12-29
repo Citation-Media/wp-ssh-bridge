@@ -1,6 +1,6 @@
 ---
 title: Pseudonymization
-description: How wp-ssh-bridge pull replaces users, customers, orders, and other personal data while the database downloads, so no file on your machine ever holds it.
+description: See which personal details change during a pull, how customer and order links survive, and what to verify before sharing a development copy.
 sidebar:
   order: 7.5
   icon: user-x
@@ -8,7 +8,7 @@ sidebar:
 
 A pull replaces personal data while the database downloads, before anything is written to disk. Users, comments, and the customers and orders of WooCommerce and Easy Digital Downloads arrive as pseudonyms, while the site itself keeps working: order totals, statuses, products, and content stay as they are.
 
-It is on by default for every `pull`, in DDEV, wp-env, and standalone mode. For an existing development copy, run [`wp-ssh-bridge pseudonymize`](/docs/commands/pseudonymize) to preview the same filter locally. A `clone` keeps real data and every file, because it may become the live site, and a `push` sends what you have locally.
+It is on by default for every `pull`, in DDEV, wp-env, and standalone mode. For an existing development copy, run [`wp-ssh-bridge pseudonymize`](/docs/commands/pseudonymize) to preview the same filter locally. A `clone` keeps real data for a migration. A `push` [blocks a pseudonymized database by default](#pushing-a-pseudonymized-copy).
 
 ## How it works
 
@@ -19,14 +19,14 @@ source: wp db export → gzip -1  ═══ SSH ═══▶  your machine: filt
 ```
 
 - The production database is only read. Nothing is written to it, and the source writes no dump file.
-- No file on either side holds real data. It exists in the SSH connection and in the memory of the running CLI. The dump file only appears once the whole export has passed the filter.
+- The original SQL passes through the SSH connection and the memory of the running CLI. Only filtered SQL reaches the local dump. Review [what the filter can miss](#what-is-not-covered) and any accounts you explicitly chose to keep.
 - When anything goes wrong, the pull stops and removes what it wrote. The filter treats a statement it cannot parse as a failure rather than passing it through.
 - The CLI disables core dumps while it runs, so a crash cannot write that memory to disk. It cannot keep the operating system from swapping it out, so use an encrypted disk.
 
-The source only runs the export and the fastest gzip level, at lowered CPU priority where the host allows it, and it skips the rows of tables a pull never keeps, such as sessions and logs. The filter runs on your machine, on all CPU cores. In our measurements on a synthetic dump, this side handled about 120 MB of dump per second on one core and about 450 MB on eight, including both gzip steps, so the download is usually what you wait for. A text-heavy site with many known names costs more: the filter alone then handled about 80 MB per second on one core and about 300 MB on eight. The export stays open during the download, so a very slow connection keeps it running for longer.
+The source compresses the export and skips rows from tables such as session and log tables. The CLI filters the stream on your machine, so processing can start before the download finishes. Large imports with many names in free text take more work. A slow connection also keeps the export open longer.
 
-:::note[Real data does pass through your machine]
-This keeps personal data out of every file, including the ones an AI coding agent or a backup tool can read. It cannot keep it from a process that deliberately reads the SSH stream: anyone with this SSH access can run `wp db export` directly. `--skip-pseudonymize` asks a person at a terminal to confirm, which stops an agent or a script that merely wants the pull to work, but not one set on getting around it. Keep the SSH access away from anything that must not see production data.
+:::note[Who can see the original data?]
+The filter only covers database exports processed by this CLI. Anyone with sufficient SSH access can run `wp db export` directly. The confirmation prompt for `--skip-pseudonymize` helps prevent accidental transfers. Give SSH access only to people and tools you trust with production data.
 :::
 
 ## What a person looks like afterwards
@@ -44,7 +44,7 @@ One person keeps one pseudonym across all tables, so an order still belongs to i
 | IP address | `192.0.2.1`, or `2001:db8::1` for IPv6 | the same |
 | User agent | `Pseudonymized` | the same |
 
-The `.invalid` domain is reserved and cannot receive mail, so a development copy with a working mail setup cannot reach anyone. Guest pseudonyms use a random key that is generated for each pull and only ever held in memory, so they cannot be reversed or linked between two pulls.
+By default, replacement addresses use the reserved `.invalid` domain. Disable outgoing mail on development sites because kept accounts and custom settings can still contain real addresses. Guest pseudonyms use a random key that is generated for each pull and only ever held in memory, so they cannot be reversed or linked between two pulls.
 
 The placeholders have the format software expects, so forms and IP checks keep working on the copy. Empty values stay empty. Country and state stay real, because they decide tax and shipping.
 
@@ -144,7 +144,7 @@ An explicit `local_admin` setting takes precedence in every environment.
 local_admin: "dev:local-password"   # or "none"
 ```
 
-- Only a pseudonymized pull creates the account. A pull of real data keeps its own logins, and a [clone](/docs/commands/clone) may become the live site.
+- These login rules also apply when you [pseudonymize an existing database](/docs/commands/pseudonymize) with `--apply`. A preview, a pull of real data, and a [clone](/docs/commands/clone) skip account creation.
 - An existing account with the same login stays as it is, such as one you kept with `pseudonymize_keep_user_ids`.
 - When you push a pseudonymized copy with `--allow-pseudonymized-push`, the account arrives without a working password, so `admin` / `admin` never opens the target.
 

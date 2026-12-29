@@ -5,13 +5,11 @@ sidebar:
   icon: copy
 ---
 
-`clone` copies a site as a site, not as a development copy. Use it when the result should keep running as a real WordPress installation: a migration to a new host, a production-shaped staging box, or a one-off duplicate.
-
-The difference to [`pull`](/docs/commands/pull) is what it does *not* do. A clone skips the development rewrites and keeps everything a live site needs.
+Use `clone` on the destination host to migrate a WordPress site. It copies the original accounts, customer data, plugins, and uploads, then writes the new database credentials into `wp-config.php`. For a development copy with pseudonyms, use [`pull`](/docs/commands/pull).
 
 | | `pull` | `clone` |
 | --- | --- | --- |
-| Uploads and media | Only with `--clone-images` | Always included |
+| Uploads and media | Logo, icons, small images, and placeholders by default. Use `--clone-images` for full uploads. | Always included |
 | `wp-config.php` | Sanitised for DDEV, preserved elsewhere | Copied, then target DB credentials written in |
 | Production plugins | Deactivated and deleted | Kept |
 | Development rewrites | Yes, including `WP_ENVIRONMENT_TYPE=development` | No |

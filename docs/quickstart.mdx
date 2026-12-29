@@ -1,12 +1,12 @@
 ---
 title: Quickstart
-description: Install wp-ssh-bridge, point it at a live site over SSH, and pull a fresh copy into DDEV, wp-env, or a plain checkout in five minutes.
+description: Install wp-ssh-bridge, connect to a live WordPress site over SSH, and verify your first pull in DDEV, wp-env, or a standalone project.
 sidebar:
   order: 1
   icon: rocket
 ---
 
-This guide takes you from nothing to a working local copy of a live WordPress site. Pick your local environment once in any Standalone, DDEV, or wp-env tab group, and the others on this page follow. The install tabs switch on their own, because how you install the CLI does not depend on the environment.
+This guide creates a local development copy of a WordPress site. Select your environment once and the remaining tabs follow your choice. If you already imported a backup, you can [preview pseudonymization locally](/docs/commands/pseudonymize) without pulling again.
 
 ## Before you start
 
@@ -14,8 +14,8 @@ This guide takes you from nothing to a working local copy of a live WordPress si
 - **The absolute path** of the remote WordPress root, meaning the directory that contains `wp-config.php`, for example `/home/example/public_html`.
 - **A local project**: a DDEV project, a running wp-env project, or a plain WordPress checkout.
 
-:::note[Safe to run against production]
-`pull` only reads from the source host. The one operation that writes to a remote site, `push`, is covered in [its own guide](/docs/commands/push). Only a direct push inside DDEV asks for confirmation first, so check the push target in the config before you run one elsewhere.
+:::warning[Check the local target]
+A pull leaves the source database unchanged. It can replace local tables and delete local files. Verify the database connection, back up any work you need, and keep the development site private. A default pull [pseudonymizes personal data](/docs/pseudonymization) and can create a [local administrator](/docs/pseudonymization#log-in-after-a-pull).
 :::
 
 <Steps>
@@ -139,13 +139,12 @@ This guide takes you from nothing to a working local copy of a live WordPress si
       </Tab>
     </Tabs>
 
-    A successful pull looks like this:
+    A direct pull into an existing site can include the following steps. Native DDEV output differs.
 
     ```text
-    ✓ Pull source database exported
-    ✓ Database export downloaded
-    ✓ Remote database export removed
+    ✓ Pull source database downloaded and pseudonymized
     ✓ WordPress files synced
+    ✓ 248 missing images replaced by placeholders
     ✓ Local maintenance mode enabled
     ✓ WordPress URLs replaced in the database export
     ✓ Local database imported
@@ -187,6 +186,8 @@ This guide takes you from nothing to a working local copy of a live WordPress si
       </Tab>
     </Tabs>
 
+    Review the pull report for custom tables and [check a representative account or order](/docs/pseudonymization#verify).
+
     Replace `example.com` with your production host. The home URL should be your local URL, the dry run should report `0 replacements to be made`, and production-only plugins such as caching or security tools should be gone from the list. The dry run reads the database itself: `option get home` reports `WP_HOME` when the config defines it, which DDEV and wp-env always do, so it can look local while the content still links to production.
 
   </Step>
@@ -210,7 +211,7 @@ wp-ssh-bridge pull --silent --clone-images
     Config file, environment variables, domain mappings, and the plugin block list.
   </Card>
   <Card title="Push to staging" href="/docs/commands/push" icon="upload">
-    Send your local site to a remote target, safely.
+    Choose what to send and check which remote data will be replaced.
   </Card>
   <Card title="Clone a site" href="/docs/commands/clone" icon="copy">
     Host-to-host copies for migrations.

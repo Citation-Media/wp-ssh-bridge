@@ -5,12 +5,10 @@ sidebar:
   icon: download
 ---
 
-`pull` brings the remote site to you. It streams the source database from WP-CLI, replaces personal data with pseudonyms before anything is written to disk, syncs the files, imports the database locally, rewrites every URL for your environment, and removes plugins that only belong on production.
+Use `pull` when you need current posts, orders, or settings to reproduce a problem locally. The CLI syncs files, replaces URLs, and removes blocked plugins from your development copy.
 
-It is the command you run before you start working, and again whenever the local copy has gone stale.
-
-:::note[Reads from the source, writes locally]
-A pull never modifies the source site. The [pseudonymized](/docs/pseudonymization) database streams straight to your machine, with no dump file on the source. When the host has no usable WP-CLI, a `wp-ssh-bridge-wp-cli.phar` is also left in that directory for later runs. Everything else it changes is on your machine.
+:::note[What changes on each site]
+By default the database streams over SSH through the [pseudonymization filter](/docs/pseudonymization). The source database stays unchanged and the source host writes no dump file. If WP-CLI is unavailable, the CLI can cache a copy in the remote temporary directory. Locally, a pull can overwrite tables and delete files. Back up any work you want to keep.
 :::
 
 ## Run it

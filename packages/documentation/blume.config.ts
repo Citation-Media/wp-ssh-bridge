@@ -10,7 +10,7 @@ const site = process.env.SITE_URL || docsOrigin;
 export default defineConfig({
   title: "wp-ssh-bridge",
   description:
-    "Pull, push, and clone WordPress sites over plain SSH. Fresh production copies for DDEV, wp-env, or any local checkout, and safe pushes back.",
+    "Refresh local WordPress sites over SSH, deploy to staging, or migrate between hosts. Pseudonymize personal data during a pull or on an existing development copy.",
   logo: { image: "/logo.svg", text: "wp-ssh-bridge" },
 
   content: {
@@ -55,9 +55,9 @@ export default defineConfig({
 
   footer: {
     links: [
-      { label: "Citation Media", href: "https://citation.media/" },
-      { label: "Impressum", href: "https://citation.media/impressum/" },
-      { label: "Datenschutz", href: "https://citation.media/datenschutz/" },
+      { label: "Citation Media", href: "https://citation.media/en/" },
+      { label: "Imprint", href: "https://citation.media/en/imprint/" },
+      { label: "Privacy Policy", href: "https://citation.media/en/privacy-policy/" },
     ],
   },
 
@@ -77,7 +77,7 @@ export default defineConfig({
       details: [
         "## When to use wp-ssh-bridge",
         "",
-        "Reach for wp-ssh-bridge when a developer needs a copy of a live WordPress site in a local environment (DDEV, wp-env, or a plain checkout), wants to push a local site to a remote target, or has to clone a site from one host to another. It works over plain SSH with WP-CLI and rsync and needs nothing installed on the server.",
+        "Use pull to refresh a DDEV, wp-env, or standalone project. Personal data is pseudonymized by default. Use push to send changes to staging, or clone on a destination host to migrate a site with its original data. Use pseudonymize on a development database that has already been imported.",
         "",
         `Install the latest release with \`curl -fsSL ${site}/install.sh | sh\`, then run \`wp-ssh-bridge init\` in the project and \`wp-ssh-bridge pull --silent\`. Use \`wp-ssh-bridge config schema\` to discover settings. For an existing development copy, \`wp-ssh-bridge pseudonymize\` previews a local rewrite. Verify the database and back it up before applying.`,
       ].join("\n"),
@@ -93,7 +93,7 @@ export default defineConfig({
       route: "/mcp",
       name: "wp-ssh-bridge docs",
       instructions:
-        "Documentation for the wp-ssh-bridge CLI, which pulls, pushes, and clones WordPress databases and files over SSH. Use search_docs to find the command page (pull, push, clone, pseudonymize) or the configuration reference before answering questions about flags, config keys, environment variables, or DDEV and wp-env behaviour.",
+        "Documentation for the wp-ssh-bridge CLI, which transfers WordPress sites over SSH and pseudonymizes development databases. Use search_docs to find the command page (pull, push, clone, pseudonymize) or the configuration reference before answering questions about flags, config keys, environment variables, or DDEV and wp-env behaviour.",
     },
   },
 

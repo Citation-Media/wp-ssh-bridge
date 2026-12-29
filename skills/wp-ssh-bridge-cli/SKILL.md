@@ -15,8 +15,8 @@ Use this skill to guide users through the manual decisions around `wp-ssh-bridge
 
 ## Manual Inputs To Check
 
-1. Confirm whether the user is pulling into local WordPress or pushing to a remote target.
-2. Confirm the SSH values the CLI cannot infer:
+1. Use `pull` for a fresh development copy, `push` for a remote deployment, or `clone` for a migration that retains real data. For an existing development database, use the local `pseudonymize` preview above and skip SSH setup.
+2. For transfers, confirm the SSH values the CLI cannot infer.
    - Pull: the SSH destination (`user@host[:port]`, an `ssh://` URL, or a `~/.ssh/config` alias) and the remote WordPress absolute path.
    - Push: the push SSH destination, remote WordPress absolute path, and preferably `push_url`.
    - Prefer one destination over separate user, host, and port values, and never mix the two forms for the same target. A destination from `WP_SSH_PULL_DESTINATION` or `--destination` overrides a config file that uses the split keys, but split values from the environment or flags over a config that uses a destination are rejected with `the destination already carries the user, host, and port`. For IPv6 hosts, recommend a `~/.ssh/config` alias; literals are refused.

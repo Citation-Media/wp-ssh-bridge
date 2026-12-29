@@ -1,6 +1,4 @@
 ---
-// Landing page. Uses PageLayout (header, theme, fonts, full-width slot) rather
-// than RootLayout, so there is no docs sidebar or table of contents here.
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import CodeBlock from "blume/components/content/CodeBlock.astro";
 import data from "blume:data";
@@ -8,85 +6,52 @@ import Footer from "./_home/Footer.astro";
 
 const { config } = data;
 
-const title = "Your local WordPress, as fresh as production";
+const title = "Your live WordPress site, ready for local development";
 const description =
-  "Pull a live WordPress site into DDEV, wp-env, or a standalone project over SSH. By default, wp-ssh-bridge replaces personal data as the database downloads and creates placeholders for missing images.";
+  "Refresh a WordPress project over SSH with one command. wp-ssh-bridge syncs files, rewrites URLs, and replaces personal data as the database downloads.";
 
-const capabilities = [
+const workflows = [
   {
-    title: "pull",
-    href: "/docs/commands/pull",
-    body: "Refresh a development site from production. The CLI rewrites URLs, syncs files, and removes blocked plugins locally.",
+    command: "pull",
+    title: "Refresh a local site",
+    body: "Reproduce a bug with current posts, orders, and settings. The default pull filters personal data and leaves the source database unchanged.",
   },
   {
-    title: "push",
-    href: "/docs/commands/push",
-    body: "Send files or a database to staging. A file-only push leaves the database alone. The CLI blocks pseudonymized database pushes by default.",
+    command: "pseudonymize",
+    title: "Clean up an imported backup",
+    body: "Preview the same privacy rules on an existing development copy without SSH. Check the database and back it up before applying changes.",
   },
   {
-    title: "clone",
-    href: "/docs/commands/clone",
-    body: "Migrate a site between hosts with its uploads, plugins, and real customer data intact. Run this on the destination host.",
+    command: "push",
+    title: "Deploy files to staging",
+    body: "Send a theme fix with a files-only push to keep the staging database intact. The CLI blocks pushes of pseudonymized databases by default.",
   },
   {
-    title: "config",
-    href: "/docs/configuration#inspect-and-edit-project-settings",
-    body: "Check saved settings with `config show` or edit a single key. Scripts and agents can discover options and defaults with `config schema`.",
-  },
-  {
-    title: "plugins",
-    href: "/docs/troubleshooting/blocked-plugins#check-installed-plugins",
-    body: "Run `plugins list` to see installed plugins and their status. Block or unblock a plugin for future pulls without changing its activation.",
-  },
-  {
-    title: "pseudonymize",
-    href: "/docs/commands/pseudonymize",
-    body: "Already imported a backup? Preview what would change without SSH or a new pull. Verify the database and back it up before applying.",
+    command: "clone",
+    title: "Move a site to a new host",
+    body: "Run the migration on the destination host. Keep uploads, plugins, and real customer records while switching to the new database credentials.",
   },
 ];
 
-const features = [
-  {
-    title: "Runs against SSH-only hosts",
-    body: "The remote host needs SSH and PHP. If WP-CLI is missing, the CLI downloads a copy to the remote temporary directory and reuses it on later runs.",
-  },
-  {
-    title: "Knows your environment",
-    body: "DDEV, wp-env, and plain checkouts are detected automatically. WP-CLI runs in the right place, and the config file stays portable enough to commit.",
-  },
-  {
-    title: "Rewrites URLs before import",
-    body: "A direct pull can replace production URLs in the export, including links inside serialized plugin settings. WP-CLI handles cases that need a live database.",
-  },
-  {
-    title: "Filters personal data during download",
-    body: "The default pull filters the database stream in memory. Review the report for custom plugin tables that may need additional rules.",
-  },
-  {
-    title: "Checks the connection first",
-    body: "Preflight checks SSH, paths, permissions, and WP-CLI before transferring a database.",
-  },
-  {
-    title: "Works when rsync does not",
-    body: "Missing rsync falls back to a tar stream over SSH, with a clear warning that stale files are not deleted on that path.",
-  },
-];
+const pullOutput = `$ wp-ssh-bridge pull --silent
 
-const pullExample = `# Once per project
-wp-ssh-bridge init
-
-# Every time you need a current copy
-wp-ssh-bridge pull --silent`;
-
-const pipelineOutput = `✓ Pull source database downloaded and pseudonymized
+✓ Pull source database downloaded and pseudonymized
 ✓ WordPress files synced
 ✓ 248 missing images replaced by placeholders
-✓ Local maintenance mode enabled
 ✓ WordPress URLs replaced in the database export
 ✓ Local database imported
-✓ Local WordPress URL constants updated
-✓ Removed 3 local-only blocked plugins
-✓ Local maintenance mode disabled`;
+✓ Removed 3 local-only blocked plugins`;
+
+const order = [
+  ["Customer", "Alex Smith", "User 5"],
+  ["Email", "alex@example.com", "user-5@example.invalid"],
+  ["Status", "Processing", "Processing"],
+  ["Total", "$89.00", "$89.00"],
+];
+
+const setup = `npm install --save-dev @citation-media/wp-ssh-bridge
+npx wp-ssh-bridge init
+npx wp-ssh-bridge pull --silent`;
 ---
 
 <PageLayout
@@ -104,149 +69,165 @@ const pipelineOutput = `✓ Pull source database downloaded and pseudonymized
   structuredDataEnabled={config.structuredData}
   page={{ title: `${config.title} — ${title}`, description }}
 >
-  <!-- Hero -->
-  <section class="mx-auto max-w-6xl px-6 pt-20 pb-16 sm:pt-28 sm:pb-24">
-    <p
-      class="inline-flex items-center gap-2 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted-foreground"
-    >
-      <span class="size-1.5 rounded-full bg-accent"></span>
-      Built with Blood for macOS and Linux
-    </p>
-    <h1
-      class="mt-6 max-w-3xl font-display text-4xl font-semibold tracking-tight text-balance text-foreground sm:text-6xl"
-    >
-      {title}
-    </h1>
-    <p class="mt-6 max-w-2xl text-lg text-pretty text-muted-foreground">
-      {description}
-    </p>
-    <div class="mt-10 flex flex-wrap items-center gap-3">
-      <a
-        href="/docs/quickstart"
-        class="rounded-blume bg-accent px-5 py-2.5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90"
-      >
-        Start in five minutes
-      </a>
-      <a
-        href="/docs"
-        class="rounded-blume border border-border px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-      >
-        Read the docs
-      </a>
+  <section class="mx-auto grid max-w-6xl items-center gap-10 px-6 py-16 sm:py-24 lg:grid-cols-2 lg:gap-14">
+    <div>
+      <p class="text-sm font-medium text-accent">DDEV · wp-env · Standalone WordPress</p>
+      <h1 class="mt-5 font-display text-4xl font-semibold tracking-tight text-balance text-foreground sm:text-5xl">
+        {title}
+      </h1>
+      <p class="mt-5 max-w-xl text-lg text-pretty text-muted-foreground">{description}</p>
+      <div class="mt-8 flex flex-wrap items-center gap-3">
+        <a
+          href="/docs/quickstart"
+          class="rounded-blume bg-accent px-5 py-2.5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90"
+        >
+          Pull your first site
+        </a>
+        <a
+          href="/docs/installation"
+          class="rounded-blume border border-border px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+        >
+          Install the CLI
+        </a>
+      </div>
     </div>
-    <div class="mt-12 max-w-2xl">
-      <CodeBlock lang="bash" code={pullExample} />
-    </div>
+    <figure class="min-w-0 overflow-hidden rounded-blume border border-border bg-muted/40">
+      <figcaption class="flex flex-wrap items-center gap-3 border-b border-border px-5 py-4 font-mono text-sm">
+        <span>shop.example.com</span>
+        <span class="text-accent">→</span>
+        <span>shop.test</span>
+      </figcaption>
+      <pre class="m-0 whitespace-pre-wrap px-5 py-6 font-mono text-xs leading-6 text-foreground sm:text-sm sm:leading-7"><code>{pullOutput}</code></pre>
+      <p class="px-5 pb-4 text-xs text-muted-foreground">Example output from a configured project, shortened for clarity.</p>
+    </figure>
   </section>
 
-  <!-- Commands -->
   <section class="mx-auto max-w-6xl px-6 pb-16 sm:pb-20">
     <h2 class="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-      Move a site or manage a local copy
+      What do you want to do?
     </h2>
-    <div class="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {
-        capabilities.map((item) => (
-          <a
-            href={item.href}
-            class="group flex flex-col rounded-blume border border-border p-6 transition-colors hover:border-accent"
-          >
-            <h3 class="font-display text-lg font-semibold text-foreground">
-              <code class="font-mono">{item.title}</code>
-            </h3>
-            <p class="mt-2 flex-1 text-sm text-muted-foreground">
-              {item.body.split("`").map((part, i) => i % 2 ? <code class="font-mono text-foreground">{part}</code> : part)}
-            </p>
-            <span class="mt-4 inline-flex items-center gap-1 text-sm font-medium text-accent">
-              Read the guide
-              <span class="transition-transform group-hover:translate-x-0.5 inline-block">→</span>
-            </span>
-          </a>
-        ))
-      }
+    <div class="mt-8 grid gap-5 md:grid-cols-2">
+      {workflows.map(({ command, title, body }) => (
+        <a
+          href={`/docs/commands/${command}`}
+          class="group rounded-blume border border-border p-6 transition-colors hover:border-accent focus-visible:border-accent"
+        >
+          <div class="flex items-center justify-between gap-4 text-accent">
+            <code class="font-mono text-sm font-semibold">{command}</code>
+            <span aria-hidden="true" class="transition-transform group-hover:translate-x-1">→</span>
+          </div>
+          <h3 class="mt-4 font-display text-xl font-semibold text-foreground">{title}</h3>
+          <p class="mt-2 text-pretty leading-relaxed text-muted-foreground">{body}</p>
+        </a>
+      ))}
     </div>
   </section>
 
-  <!-- Pipeline -->
   <section class="border-y border-border bg-muted/40">
-    <div class="mx-auto grid max-w-6xl gap-10 px-6 py-16 sm:py-20 lg:grid-cols-2 lg:items-center">
+    <div class="mx-auto grid max-w-6xl items-center gap-10 px-6 py-16 sm:py-20 lg:grid-cols-2 lg:gap-14">
       <div>
-        <h2 class="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-          What happens during a pull
+        <h2 class="font-display text-2xl font-semibold tracking-tight text-balance text-foreground sm:text-3xl">
+          Same order, different customer details
         </h2>
-        <p class="mt-4 text-muted-foreground">
-          The default pull prepares a development copy while leaving the source database unchanged.
-          Here’s an example from a site with a media library and three blocked plugins.
+        <p class="mt-4 leading-relaxed text-muted-foreground">
+          A default pull gives each customer a consistent pseudonym. The order stays linked to the account,
+          so you can reproduce a checkout issue and check the totals on your own machine.
         </p>
-        <ul class="mt-6 space-y-3 text-sm text-muted-foreground">
-          <li class="flex gap-3">
-            <span class="mt-2 size-1.5 shrink-0 rounded-full bg-accent"></span>
-            The logo, icons, and small images come across. Placeholders preserve the dimensions of missing images.
-          </li>
-          <li class="flex gap-3">
-            <span class="mt-2 size-1.5 shrink-0 rounded-full bg-accent"></span>
-            Multisite domains are rewritten per blog, in the site and blogs tables too.
-          </li>
-          <li class="flex gap-3">
-            <span class="mt-2 size-1.5 shrink-0 rounded-full bg-accent"></span>
-            A later push skips the placeholders and preserves uploads left behind on the target.
-          </li>
-        </ul>
-        <a href="/docs/how-it-works" class="mt-8 inline-block text-sm font-medium text-accent">
-          See the full pipeline →
+        <p class="mt-4 leading-relaxed text-muted-foreground">
+          Built-in rules cover WordPress, WooCommerce, and Easy Digital Downloads. Check the pull report for
+          custom tables that may need extra rules.
+        </p>
+        <a href="/docs/pseudonymization" class="mt-6 inline-block font-medium text-accent hover:underline">
+          See which data changes →
+        </a>
+      </div>
+      <figure class="min-w-0 overflow-hidden rounded-blume border border-border bg-background">
+        <figcaption class="px-5 py-4 font-display font-semibold text-foreground">Example order #1042 · WooCommerce</figcaption>
+        <table class="w-full table-fixed text-left text-sm">
+          <thead class="border-t border-border bg-muted/40 text-muted-foreground">
+            <tr>
+              <th scope="col" class="w-1/4 p-3 font-medium">Field</th>
+              <th scope="col" class="p-3 font-medium">Live site</th>
+              <th scope="col" class="p-3 font-medium">Local copy</th>
+            </tr>
+          </thead>
+          <tbody>
+            {order.map(([field, live, local]) => (
+              <tr class="border-t border-border">
+                <th scope="row" class="p-3 font-medium text-muted-foreground">{field}</th>
+                <td class="p-3">{live}</td>
+                <td class:list={["p-3", live !== local && "font-medium text-accent"]}>{local}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </figure>
+    </div>
+  </section>
+
+  <section class="mx-auto max-w-6xl px-6 py-16 sm:py-20">
+    <h2 class="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+      What else does a pull handle?
+    </h2>
+    <div class="mt-8 grid gap-8 md:grid-cols-3">
+      <div>
+        <h3 class="font-display text-lg font-semibold">Media without the full download</h3>
+        <p class="mt-2 leading-relaxed text-muted-foreground">
+          The CLI copies the logo, icons, and small images. Lightweight placeholders keep layouts in proportion
+          while the full media library stays on the server.
+        </p>
+        <a href="/docs/commands/pull#placeholder-images" class="mt-4 inline-block text-sm font-medium text-accent hover:underline">
+          How placeholders work →
         </a>
       </div>
       <div>
-        <CodeBlock lang="text" code={pipelineOutput} />
+        <h3 class="font-display text-lg font-semibold">Links across a multisite network</h3>
+        <p class="mt-2 leading-relaxed text-muted-foreground">
+          Map each live domain to its local address. The CLI updates network tables, links in serialized settings,
+          and URL constants in WordPress.
+        </p>
+        <a href="/docs/how-it-works#url-rewriting" class="mt-4 inline-block text-sm font-medium text-accent hover:underline">
+          See how URLs change →
+        </a>
+      </div>
+      <div>
+        <h3 class="font-display text-lg font-semibold">Production-only services</h3>
+        <p class="mt-2 leading-relaxed text-muted-foreground">
+          The default block list keeps common mail senders, backup tools, and remote management services out
+          of local copies. You can extend the list for your project.
+        </p>
+        <a href="/docs/troubleshooting/blocked-plugins" class="mt-4 inline-block text-sm font-medium text-accent hover:underline">
+          Review the block list →
+        </a>
       </div>
     </div>
   </section>
 
-  <!-- Features -->
-  <section class="mx-auto max-w-6xl px-6 py-16 sm:py-20">
-    <h2 class="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-      What you get
-    </h2>
-    <div class="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
-      {
-        features.map((feature) => (
-          <div>
-            <h3 class="font-display text-base font-semibold text-foreground">{feature.title}</h3>
-            <p class="mt-2 text-sm text-muted-foreground">{feature.body}</p>
-          </div>
-        ))
-      }
-    </div>
-  </section>
-
-  <!-- Closing call to action -->
   <section class="border-t border-border">
-    <div class="mx-auto max-w-6xl px-6 py-16 sm:py-24">
-      <div class="rounded-blume border border-border bg-muted/40 p-8 sm:p-12">
+    <div class="mx-auto grid max-w-6xl items-center gap-8 px-6 py-16 lg:grid-cols-2">
+      <div>
         <h2 class="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-          Pull your first site
+          Start in your project directory
         </h2>
-        <p class="mt-3 max-w-2xl text-muted-foreground">
-          Install the binary, configure the source host, and run a pull. The quickstart covers
-          DDEV, wp-env, and plain checkouts side by side.
+        <p class="mt-3 leading-relaxed text-muted-foreground">
+          Have your SSH destination and remote WordPress path ready. Use a disposable local project.
+          A pull can replace local tables and delete files.
         </p>
-        <div class="mt-8 flex flex-wrap items-center gap-3">
-          <a
-            href="/docs/quickstart"
-            class="rounded-blume bg-accent px-5 py-2.5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90"
-          >
-            Quickstart
-          </a>
-          <a
-            href="/docs/installation"
-            class="rounded-blume border border-border px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            Installation options
-          </a>
-        </div>
+        <a href="/docs/installation" class="mt-5 inline-block font-medium text-accent hover:underline">
+          Install without npm on macOS or Linux →
+        </a>
+      </div>
+      <div class="min-w-0">
+        <CodeBlock lang="bash" code={setup} />
       </div>
     </div>
   </section>
 
   <Footer slot="footer" />
 </PageLayout>
+
+<style>
+  pre, th, td {
+    overflow-wrap: anywhere;
+  }
+</style>
