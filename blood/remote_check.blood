@@ -1,0 +1,152 @@
+namespace bridge
+
+priv fn script_value(text: str, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in text.lines() {
+        if (try trim_space(line).strip_prefix("$key=")) is .Ok(v) { found = .Some(v.clone()) }
+    }
+    found
+}
+
+priv struct RemotePHP { cmd: str, entry: str }
+
+priv fn php_info(line: str) -> bool {
+    let cursor = std.json.Cursor.new(line)
+    loop {
+        let field = cursor.next_field() catch { std.json.Bad { .. } => return false }
+        if field.is_none() { break }
+    }
+    cursor.at_end()
+}
+
+priv fn php_runtime(text: str) -> RemotePHP fails { HostError } {
+    let selected: Option<RemotePHP> = .None
+    for line in text.lines() {
+        if !line.starts_with("{") || !php_info(line) { continue }
+        let doc = std.json.Cursor.new(line)
+        let binary = doc.str_or("php_binary_path", "") ?? ""
+        let ini = doc.str_or("php_ini_used", "") ?? ""
+        let phar = doc.str_or("wp_cli_phar_path", "") ?? ""
+        let entry = phar.strip_prefix("phar://") ?? phar.clone()
+        let dir = doc.str_or("wp_cli_dir_path", "") ?? ""
+        if entry.is_empty() && !dir.is_empty() && !dir.starts_with("phar://") { entry = "$dir/php/boot-fs.php" }
+        if !binary.is_empty() && !entry.is_empty() {
+            let cmd = shell_word(binary)
+            if !ini.is_empty() { cmd.push(" -c ${shell_word(ini)}") }
+            selected = .Some(RemotePHP { cmd, entry })
+        }
+    }
+    if selected is .Some(runtime) { return runtime }
+    let entry = script_value(text, "wp_cli_entry") ?? ""
+    let first = script_value(text, "wp_cli_first_line") ?? ""
+    let fields = tool_parts(first.strip_prefix("#!") ?? "")
+    if !fields.is_empty() && !entry.is_empty() {
+        let name = std.path.file_name(fields[0]) ?? ""
+        if name.starts_with("php") { return RemotePHP { cmd: shell_word(fields[0]), entry } }
+        if name == "env" && fields.len() == 2 && fields[1] == "php" {
+            let binary = script_value(text, "php_path") ?? ""
+            if !binary.is_empty() { return RemotePHP { cmd: shell_word(binary), entry } }
+        }
+    }
+    let code = script_value(text, "wp_cli_info_status") ?? ""
+    let status = if code.is_empty() { "no report" } else { "exit status $code" }
+    if entry.is_empty() { entry = "the WP-CLI entry script" }
+    fail HostError { message: "could not determine the PHP that runs WP-CLI: wp cli info failed ($status) and $entry does not start with a #! line naming php" }
+}
+
+priv fn php_probe(s: Session) -> (RemotePHP, str, str)
+    needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let runtime = php_runtime(remote_tool(s, "pull", "${wp_start(s, "pull")}${php_runtime_script()}", "details")?)?
+    let cd = "cd ${shell_word(remote_path(s.cfg, "pull"))} &&"
+    let code = r#"$missing = array(); foreach (array("exec", "proc_open", "proc_close", "escapeshellarg") as $name) { if (!function_exists($name)) { $missing[] = $name; } } echo "reenable=", implode(",", $missing), "\n", "disable_functions=", ini_get("disable_functions"), "\n";"#
+    let report = remote_tool(s, "pull", "$cd ${runtime.cmd} -r ${shell_word(code)}", "details")?
+    let .Some(missing) = script_value(report, "reenable") else {
+        fail HostError { message: "PHP did not report which functions are available" }
+    }
+    let keep: Vec<str> = []
+    let disabled = script_value(report, "disable_functions") ?? ""
+    for item in disabled.split(",") {
+        let name = trim_space(item)
+        if !(std.text.ascii_lower_str(name) is "" | "exec" | "proc_open" | "proc_close" | "escapeshellarg") {
+            keep.push(name)
+        }
+    }
+    (runtime, missing.replace(",", ", "), std.text.join(keep, ","))
+}
+
+priv fn check_php(mut s: Session) needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let (rt, missing, keep) = php_probe(s) catch {
+        HostError { message } => fail HostError { message: "fatal: pull source PHP function check failed, so the CLI cannot confirm that PHP allows exec, proc_open, proc_close, escapeshellarg, which WP-CLI needs for wp db export: $message" }
+    }
+    if missing.is_empty() { return }
+    let cmd = "${rt.cmd} -d ${shell_word("disable_functions=$keep")}"
+    let code = r#"foreach (array("exec", "proc_open", "proc_close", "escapeshellarg") as $name) { if (!function_exists($name)) { exit(1); } } echo "available";"#
+    let script = "cd ${shell_word(remote_path(s.cfg, "pull"))} && $cmd -r ${shell_word(code)}"
+    let blocked = "fatal: pull source PHP disables $missing, which WP-CLI needs for wp db export, and this host does not allow re-enabling them for a single command with php -d; ask the host to allow them for PHP on the command line"
+    let result = remote_tool(s, "pull", script, "details") catch {
+        HostError { message } => fail HostError { message: "$blocked: $message" }
+    }
+    if trim_space(result) != "available" { fail HostError { message: blocked } }
+    s.export_wp = "$cmd ${shell_word(rt.entry)}"
+    ui("success", "Pull source PHP function compatibility enabled ($missing allowed for WP-CLI db export only)")
+}
+
+priv fn check_remote(mut s: Session, data: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Env, NativeIO } fails { HostError } {
+    let check = std.json.decode<RemoteCheck>(data) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid remote checks" }
+    }
+    let side = check.side
+    let (label, title) = if side == "pull" { ("pull source", "Pull source") } else { ("push target", "Push target") }
+    let action = "SSH connection"
+    try {
+        ssh_open(mut s, side)?
+        action = "environment check"
+        let _ = remote_tool(s, side, check.command, "show")?
+    } catch {
+        HostError { message } => {
+            let err = "fatal: $label $action failed: $message"
+            ui("error", "Checking $label environment failed: $err")
+            fail HostError { message: err }
+        }
+    }
+    ui("success", "$title environment verified")
+    for probe in check.probes {
+        match probe {
+            "wp-cli" => {
+                detect_remote_wp(mut s, side) catch {
+                    HostError { message } => {
+                        ui("error", "Checking $label WP-CLI compatibility failed: $message")
+                        fail HostError { message: "fatal: $label WP-CLI is not available or cannot run: $message" }
+                    }
+                }
+                ui("success", "$title WP-CLI compatibility verified")
+            }
+            "mariadb" => {
+                let output = remote_tool(s, side, maria_check(), "output") catch {
+                    HostError { message } => fail HostError { message: "fatal: $label database client compatibility check failed: $message" }
+                }
+                s.maria = trim_space(output) == "required"
+                if s.maria { ui("success", "$title MariaDB client compatibility enabled (temporary mysql/mysqldump aliases)") }
+            }
+            "php" => check_php(mut s)?
+            _ => fail HostError { message: "invalid remote probe" }
+        }
+    }
+}
+
+test "the last complete WP-CLI report selects the PHP runtime" {
+    let source = r#"{"php_binary_path":"/old/php","wp_cli_phar_path":"phar:///old/wp"}
+{"php_binary_path":"/opt/my php","php_ini_used":"/opt/my config.ini","wp_cli_dir_path":"/wp-cli"}
+{"php_binary_path":"/incomplete","wp_cli_phar_path":"/invalid"} more"#
+    let found = php_runtime(source)?
+    assert found.cmd == "'/opt/my php' -c '/opt/my config.ini'"
+    assert found.entry == "/wp-cli/php/boot-fs.php"
+}
+
+test "WP-CLI may identify its PHP interpreter by shebang" {
+    let runtime = php_runtime("wp_cli_entry=/bin/wp\nwp_cli_first_line=#!/usr/bin/env php\nphp_path=/usr/bin/php8.3\n")?
+    assert runtime.cmd == "/usr/bin/php8.3"
+    assert runtime.entry == "/bin/wp"
+    assert (try php_runtime("wp_cli_entry=/bin/wp\nwp_cli_first_line=#!/bin/sh\n")).is_err()
+}

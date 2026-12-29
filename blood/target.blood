@@ -1,0 +1,194 @@
+namespace bridge
+
+@derive(Eq)
+pub struct Destination {
+    pub user: str = ""
+    pub host: str = ""
+    pub port: str = ""
+}
+
+priv const SSH_NAME_RULE: str = "must contain only letters, numbers, dots, underscores, or hyphens"
+
+priv fn ssh_name_ok(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c is '.' | '_' | '-') { return false }
+    }
+    true
+}
+
+priv fn has_line_break(s: str) -> bool {
+    s.contains("\n") || s.contains("\r")
+}
+
+priv fn numeric_port(s: str) -> bool {
+    try {
+        let _ = std.num.parse_i64(s)?
+        true
+    } catch { std.Malformed { .. } | std.Overflow { .. } => false }
+}
+
+// macOS rsync interprets the first colon as the remote path separator.
+// Require an SSH alias for IPv6 literals so both transports agree.
+pub fn parse_destination(raw: str) -> Destination fails { ConfigError } {
+    let trimmed = trim_space(raw)
+    if trimmed.is_empty() { fail ConfigError { message: "destination is empty" } }
+    if trimmed.contains(" ") || trimmed.contains("\t") || has_line_break(trimmed) {
+        fail ConfigError { message: "destination ${quote_yaml(raw)} must not contain whitespace" }
+    }
+    let rest = trimmed.strip_prefix("ssh://") ?? trimmed.clone()
+    if rest.contains("/") {
+        fail ConfigError { message: "destination ${quote_yaml(raw)} must not contain a path; the remote WordPress path is configured separately" }
+    }
+    let dest = Destination {}
+    let at = rest.rfind("@") ?? rest.len()
+    if at != rest.len() {
+        dest.user = rest[0..at].clone()
+        if !ssh_name_ok(dest.user) {
+            fail ConfigError { message: "user in destination ${quote_yaml(raw)} $SSH_NAME_RULE" }
+        }
+        rest = rest[at + 1..rest.len()].clone()
+    }
+    let colon = rest.find(":") ?? rest.len()
+    if rest.contains("[") || (colon != rest.len() && (rest.find_from(":", colon + 1) ?? rest.len()) != rest.len()) {
+        fail ConfigError { message: "destination ${quote_yaml(raw)} is an IPv6 address; add a Host block with that HostName to ~/.ssh/config and use its alias as the destination" }
+    }
+    dest.host = rest[0..colon].clone()
+    if dest.host.is_empty() { fail ConfigError { message: "destination ${quote_yaml(raw)} is missing a host" } }
+    if !ssh_name_ok(dest.host) { fail ConfigError { message: "host in destination ${quote_yaml(raw)} $SSH_NAME_RULE" } }
+    if colon < rest.len() {
+        dest.port = rest[colon + 1..rest.len()].clone()
+        if !dest.port.is_empty() && !numeric_port(dest.port) {
+            fail ConfigError { message: "port in destination ${quote_yaml(raw)} must be numeric" }
+        }
+    }
+    dest
+}
+
+pub fn Destination.address(dest: Destination) -> str {
+    if dest.user.is_empty() { dest.host.clone() } else { "${dest.user}@${dest.host}" }
+}
+
+pub fn Destination.describe(dest: Destination) -> str {
+    let out = ""
+    if !dest.user.is_empty() { out.push("${dest.user}@") }
+    if dest.host.contains(":") { out.push("[${dest.host}]") } else { out.push(dest.host) }
+    if !dest.port.is_empty() && dest.port != "22" { out.push(":${dest.port}") }
+    out
+}
+
+pub fn parse_ssh_dump(text: str) -> Option<Destination> {
+    let dest = Destination {}
+    for line in text.lines() {
+        let entry = trim_space(line)
+        let space = entry.find(" ") ?? entry.len()
+        if space == entry.len() { continue }
+        let field = entry[space + 1..entry.len()]
+        match std.text.ascii_lower_str(entry[0..space].clone()) {
+            "user" => dest.user = field.clone(),
+            "hostname" => dest.host = field.clone(),
+            "port" => dest.port = field.clone(),
+            _ => {},
+        }
+    }
+    if dest.host.is_empty() { .None } else { .Some(dest) }
+}
+
+pub fn validate_reset(cfg: Config) fails { ConfigError } {
+    let scope = value(cfg, "db_reset")
+    if !(scope is "" | "database" | "installation" | "none") {
+        fail ConfigError { message: "db_reset must be database, installation, or none, not ${quote_yaml(scope)}" }
+    }
+}
+
+pub fn validate_target(cfg: Config, side: str, required: bool) fails { ConfigError } {
+    let label = if side == "pull" { "pull source" } else { "push target" }
+    let destination = value(cfg, "${side}_destination")
+    let user = value(cfg, "${side}_user")
+    let host = value(cfg, "${side}_host")
+    let port = value(cfg, "${side}_port")
+    let path = value(cfg, "${side}_remote_path")
+    if required {
+        let help = if side == "pull" {
+            "configure pull_destination (or pull_user and pull_host) and pull_remote_path in wp-ssh.yaml, set WP_SSH_PULL_* env vars, or pass --destination and --remote-path"
+        } else {
+            "set push_* config or pass --push-destination and --push-remote-path"
+        }
+        if destination.is_empty() {
+            if user.is_empty() { fail ConfigError { message: "missing SSH user for $label; $help" } }
+            if host.is_empty() { fail ConfigError { message: "missing SSH host for $label; $help" } }
+        }
+        if path.is_empty() { fail ConfigError { message: "missing remote WordPress path for $label; $help" } }
+    }
+    if !destination.is_empty() {
+        try {
+            let _ = parse_destination(destination)?
+        } catch { ConfigError { message } => fail ConfigError { message: "$label: $message" } }
+        if !user.is_empty() || !host.is_empty() || !port.is_empty() {
+            fail ConfigError { message: "$label: the destination already carries the user, host, and port; remove the separate user, host, and port values or move them into the destination" }
+        }
+    }
+    if !user.is_empty() && !ssh_name_ok(user) { fail ConfigError { message: "user for $label $SSH_NAME_RULE" } }
+    if !host.is_empty() && !ssh_name_ok(host) { fail ConfigError { message: "host for $label $SSH_NAME_RULE" } }
+    if !port.is_empty() && !numeric_port(port) { fail ConfigError { message: "port for $label must be numeric" } }
+    validate_remote_dir(path, label, .Root)?
+    validate_remote_dir(value(cfg, "${side}_remote_tmp_dir"), label, .Temp)?
+}
+
+@derive(Copy)
+priv enum RemoteDir { Root, Temp }
+
+priv fn validate_remote_dir(path: str, label: str, dir: RemoteDir) fails { ConfigError } {
+    let field = if dir is .Root { "remote path" } else { "remote tmp dir" }
+    let example = if dir is .Root { "/home/site/web" } else { "/tmp" }
+    if has_line_break(path) { fail ConfigError { message: "$field for $label must not contain newlines" } }
+    if !path.is_empty() && !path.starts_with("/") {
+        fail ConfigError { message: "$field for $label must be an absolute path, for example $example" }
+    }
+}
+
+pub fn validate_clone_db(cfg: Config, required: bool) fails { ConfigError } {
+    let missing: Vec<str> = []
+    for field in ["host", "name", "user", "password"] {
+        if value(cfg, "clone_db_$field").is_empty() {
+            missing.push("--db-$field or clone_db_$field")
+        }
+    }
+    let prefix = value(cfg, "clone_db_prefix")
+    if !missing.is_empty() {
+        let fields = std.text.join(missing, ", ")
+        if required { fail ConfigError { message: "clone requires target database credentials: $fields" } }
+        if missing.len() < 4 || !prefix.is_empty() {
+            fail ConfigError { message: "clone database credentials are incomplete; provide $fields" }
+        }
+    }
+    for field in ["host", "name", "user", "password", "prefix"] {
+        if has_line_break(value(cfg, "clone_db_$field")) {
+            fail ConfigError { message: "clone_db_$field must not contain newlines" }
+        }
+    }
+    for i in 0..prefix.len() {
+        let c = prefix.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' {
+            fail ConfigError { message: "clone_db_prefix must contain only letters, numbers, and underscores" }
+        }
+    }
+}
+
+priv fn configured_address(cfg: Config, side: str) -> str {
+    let raw = value(cfg, "${side}_destination")
+    if !raw.is_empty() {
+        let target = parse_destination(raw) catch { ConfigError { .. } => return raw }
+        return target.address()
+    }
+    let target = Destination { user: value(cfg, "${side}_user"), host: value(cfg, "${side}_host") }
+    target.address()
+}
+
+priv fn remote_path(cfg: Config, side: str) -> str {
+    let path = trim_space(value(cfg, "${side}_remote_path"))
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    path[0..end].clone()
+}

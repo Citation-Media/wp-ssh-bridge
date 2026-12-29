@@ -1,0 +1,112 @@
+namespace bridge
+
+priv fn structured_sample(text: str, opts: ScanOptions, mut stats: ScanStats) -> str {
+    let ids = identities_with_key("example.invalid", [], "test key")
+    defer ids.wipe()
+    ids.register(5, "anna@real.test", "anna")
+    let keep: Set<str> = Set.new()
+    keep.insert("Kept")
+    let names = Names { seed: std.crypto.SipKey.from_bytes([0u8; 16]) }
+    let .Some(out) = scan_value(text, ids, names, keep, opts, mut stats, 0) else { return text.clone() }
+    std.text.from_utf8_lossy(out)
+}
+
+test "classify exact, scoped, camel-case and neutral settings" {
+    assert classify_key("my.plugin.Phone") == .Phone
+    assert classify_key("billingFirstName") == .FirstName
+    assert classify_key("userStraße") == .Street
+    assert classify_key("shipping-address-2") == .Street
+    assert classify_key("tax_id") == .Identifier
+    assert classify_key("CF_API_KEYlive") == .Secret
+    assert classify_key("service_apiKey_production") == .Secret
+    assert classify_key("display_name") == .FullName
+    assert classify_key("shop_ver") == .Version
+    for name in ["show_phone", "address_id", "billing_phone_label", "email_address", "mail_address",
+        "woocommerce_myaccount_lost_password_endpoint", "capacity", "is_mobile", "compass"] {
+        assert classify_key(name) == .None
+    }
+}
+
+test "JSON masks structured fields without reformatting unrelated tokens" {
+    let stats = ScanStats {}
+    let raw = r#"{"phone":"555123", "address":{"city":"Berlin","country":"DE","zip":"10115"},"phone_label":"Call","id":12345,"tel":4917012345,"version":"8.6.1.0","tag":1.20e-5,"a":[true,null,false]}"#
+    let want = r#"{"phone":"+00 000 0000000", "address":{"city":"Example City","country":"DE","zip":"12345"},"phone_label":"Call","id":12345,"tel":0,"version":"8.6.1.0","tag":1.20e-5,"a":[true,null,false]}"#
+    assert structured_sample(raw, ScanOptions {}, mut stats) == want
+    assert stats.other == 4 && stats.emails == 0
+    assert structured_sample(raw, ScanOptions { emails_only: true }, mut stats) == raw
+}
+
+test "JSON decodes escaped keys and nested values before matching" {
+    let stats = ScanStats {}
+    let raw = r#"{"ph\u006fne":["555123",123456,12345e+5],"note":"mail\nanna\u0040real.test","api_key":"fixture","city":"Kept","on":false}"#
+    let want = r#"{"ph\u006fne":["+00 000 0000000",0,0],"note":"mail\nuser-5@example.invalid","api_key":"","city":"Kept","on":false}"#
+    assert structured_sample(raw, ScanOptions {}, mut stats) == want
+    assert stats.other == 4 && stats.emails == 1
+}
+
+
+test "serialized PHP updates byte counts, private properties and custom payloads" {
+    let stats = ScanStats {}
+    let raw = r#"a:5:{s:5:"phone";s:6:"555123";s:10:"first_name";s:5:"Greta";s:7:"api_key";s:6:"hunter";s:5:"label";s:4:"Shop";s:7:"version";s:7:"8.6.1.0";}"#
+    let want = r#"a:5:{s:5:"phone";s:15:"+00 000 0000000";s:10:"first_name";s:5:"Guest";s:7:"api_key";s:0:"";s:5:"label";s:4:"Shop";s:7:"version";s:7:"8.6.1.0";}"#
+    assert structured_sample(raw, ScanOptions {}, mut stats) == want
+    let private = "\u{0}*\u{0}birthdate"
+    let object = "O:4:\"Lead\":2:{s:6:\"street\";s:5:\"Str 1\";s:12:\"$private\";s:10:\"1980-02-03\";}"
+    let updated = structured_sample(object, ScanOptions {}, mut stats)
+    assert updated.contains(r#"s:6:"street";s:16:"Example Street 1";"#)
+    assert updated.ends_with(r#"s:10:"1970-01-01";}"#)
+    assert structured_sample(r#"C:4:"Blob":14:{anna@real.test}"#, ScanOptions {}, mut stats) ==
+        r#"C:4:"Blob":22:{user-5@example.invalid}"#
+    assert stats.emails == 1 && stats.other == 5
+}
+
+test "nested arrays, string keys, serialized data in JSON and binary tokens retain structure" {
+    let stats = ScanStats {}
+    let raw = r#"a:3:{s:5:"phone";a:2:{i:0;i:123456;i:1;s:6:"123456";}s:14:"anna@real.test";b:1;i:5;E:3:"A:B";}"#
+    let want = r#"a:3:{s:5:"phone";a:2:{i:0;i:0;i:1;s:15:"+00 000 0000000";}s:22:"user-5@example.invalid";b:1;i:5;E:3:"A:B";}"#
+    assert structured_sample("$raw\r\n", ScanOptions {}, mut stats) == "$want\r\n"
+    let json = r#"{"s":"a:1:{s:1:\"e\";s:14:\"anna@real.test\";}"}"#
+    assert structured_sample(json, ScanOptions {}, mut stats) == r#"{"s":"a:1:{s:1:\"e\";s:22:\"user-5@example.invalid\";}"}"#
+    let clean = r#"a:6:{i:0;N;i:1;b:0;i:2;r:2;i:3;R:2;i:4;d:-0.5;i:5;s:5:"Müll";}"#
+    assert structured_sample(clean, ScanOptions {}, mut stats) == clean
+    assert stats.emails == 2 && stats.other == 2
+}
+
+test "malformed structures use the plain scanner once and discard partial counts" {
+    for raw in [r#"a:2:{s:1:"a";s:14:"anna@real.test";}"#, r#"s:9999999999:"anna@real.test";"#,
+        r#"{"note":"anna@real.test",}"#, r#"{"note":"anna@real.test"}{}"#] {
+        let stats = ScanStats {}
+        let safe = structured_sample(raw, ScanOptions {}, mut stats)
+        assert safe.contains("user-5@example.invalid")
+        assert stats.emails == 1
+    }
+}
+
+test "super admin lists follow registered logins while honoring kept accounts" {
+    let ids = identities_with_key("example.invalid", [2], "test key")
+    defer ids.wipe()
+    ids.register(5, "anna@real.test", "anna")
+    ids.register(2, "kept@real.test", "kept")
+    let raw = r#"a:3:{i:0;s:4:"anna";i:1;s:4:"kept";i:2;s:5:"other";}"#
+    let renamed = rename_logins(raw, ids)?
+    assert std.text.from_utf8_lossy(renamed) == r#"a:3:{i:0;s:6:"user-5";i:1;s:4:"kept";i:2;s:5:"other";}"#
+    let failure = try {
+        let _ = rename_logins(r#"s:999:"fixture";"#, ids)?
+        ""
+    } catch { InvalidLogins { message } => message }
+    assert failure == "a list of logins is not valid serialized data"
+}
+
+test "rewritten JSON preserves Unicode, escapes and untouched token spelling" {
+    let stats = ScanStats {}
+    let raw = r#"{"note":"Grüße \ud83d\ude80 \"anna\u0040real.test\"\n東京","other":"\u00df\/\t"}"#
+    let want = r#"{"note":"Grüße 🚀 \"user-5@example.invalid\"\n東京","other":"\u00df\/\t"}"#
+    assert structured_sample(raw, ScanOptions {}, mut stats) == want
+    assert stats.emails == 1 && stats.other == 0
+}
+
+test "borrowed and owned cell decoding agree on malformed UTF-8" {
+    let input: Vec<u8> = [97, 226, 130, 98, 255]
+    assert std.text.from_utf8_lossy(input) == "a�b�"
+    assert Vec.into_str_lossy(move input) == "a�b�"
+}

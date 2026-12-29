@@ -1,0 +1,10 @@
+Package {
+    name: "bridge"
+    toolchain: "0.0.26"
+    entry: "bridge.main"
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["wpsb_*"]
+        common: Link { c_sources: ["os.c"], libs: ["z", "deflate", "pthread"] }
+    }
+}

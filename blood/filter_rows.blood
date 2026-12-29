@@ -1,0 +1,100 @@
+namespace bridge
+
+priv const PLAIN: u64 = 0
+priv const NULL_VALUE: u64 = 1
+priv const HEX_VALUE: u64 = 2
+priv const QUOTED: u64 = 3
+priv const ESCAPED: u64 = 4
+
+@inline
+priv fn plain_kind(value: [u8]) -> u64 {
+    if value.len() < 4 { return PLAIN }
+    if value.len() == 4 && (value[0] | 32) == 'n' && (value[1] | 32) == 'u' &&
+        (value[2] | 32) == 'l' && (value[3] | 32) == 'l' {
+        return NULL_VALUE
+    }
+    if value[0] != '0' || (value[1] | 32) != 'x' || value.len() % 2 != 0 {
+        return PLAIN
+    }
+    for i in 2..value.len() {
+        let c = value[i]
+        if !(c >= '0' && c <= '9') && !((c | 32) >= 'a' && (c | 32) <= 'f') {
+            return PLAIN
+        }
+    }
+    HEX_VALUE
+}
+
+@inline
+priv fn string_mask(sql: [u8], i: u64) -> u64 {
+    let block = std.simd.u8x16.load_slice(sql, i)
+    std.simd.boolx16.bitmask((block == '\'') | (block == '\\')).to_u64()
+}
+
+@inline
+priv fn string_mark(sql: [u8], at: u64) -> u64 {
+    let i = at
+    while sql.len() - i >= 16 {
+        let mask = string_mask(sql, i)
+        if mask != 0 { return i + mask.trailing_zeros() }
+        i += 16
+        while sql.len() - i >= 64 {
+            let a = std.simd.u8x16.load_slice(sql, i)
+            let b = std.simd.u8x16.load_slice(sql, i + 16)
+            let c = std.simd.u8x16.load_slice(sql, i + 32)
+            let d = std.simd.u8x16.load_slice(sql, i + 48)
+            let marks = (a == '\'') | (a == '\\') | (b == '\'') | (b == '\\') |
+                (c == '\'') | (c == '\\') | (d == '\'') | (d == '\\')
+            if std.simd.boolx16.bitmask(marks) != 0 { break }
+            i += 64
+        }
+    }
+    while i < sql.len() && sql[i] != '\'' && sql[i] != '\\' {
+        i += 1
+    }
+    i
+}
+
+// Decode known MySQL escapes. Unknown ones retain both bytes.
+priv fn decode_sql(raw: [u8], mut dst: [u8]) -> u64 {
+    let written: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        // Decoding never expands a token. Only the prefix before a
+        // quote or backslash is committed, the next pass replaces the rest.
+        if raw.len() - i >= 16 {
+            let v = std.simd.u8x16.load_slice(raw, i)
+            let mask = std.simd.boolx16.bitmask((v == 39) | (v == 92))
+            std.simd.u8x16.store_slice(v, mut dst, written)
+            if mask == 0 { i += 16; written += 16; continue }
+            let n = mask.to_u64().trailing_zeros()
+            i += n
+            written += n
+        }
+        let c = raw[i]
+        i += 1
+        if c == '\\' && i < raw.len() {
+            let code = raw[i]
+            i += 1
+            c = match code {
+                '0' => 0,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => 8,
+                'Z' => 26,
+                '\\' | '\'' | '"' => code,
+                _ => {
+                    dst[written] = '\\'
+                    written += 1
+                    code
+                }
+            }
+        } else if c == '\'' && i < raw.len() && raw[i] == '\'' {
+            i += 1
+        }
+        dst[written] = c
+        written += 1
+    }
+    written
+}

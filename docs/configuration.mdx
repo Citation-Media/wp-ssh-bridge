@@ -32,7 +32,7 @@ wp-ssh-bridge pull --silent --config-file .wp-ssh.production.yaml
 
 - An interactive `pull`, `push`, or `clone` in a standalone project, and an interactive `pull` in a wp-env project, saves the values you confirmed at its prompts, so the next run does not ask again. The prompts are pre-filled from the file, the environment, and the flags, so whatever you confirm there is written, whichever layer it came from.
 - A `--silent` run prompts for nothing and never writes flag or environment values to the file. That is what makes environment variables and flags one-shot overrides.
-- `clone_db_password` is never written from the environment or a flag, not even by an interactive run.
+- The CLI keeps `WP_SSH_CLONE_DB_PASSWORD` and `WP_SSH_LOCAL_ADMIN` out of the config file, including during `init` and `domains add`. The same applies to the one-run permissions `WP_SSH_SKIP_PSEUDONYMIZE` and `WP_SSH_ALLOW_PSEUDONYMIZED_PUSH`. Environment overrides leave existing file values intact. An interactive clone also keeps `--db-password` out of the file.
 - `--integration` passed to `pull`, `push`, or `clone` is never written; only `init --integration` pins the runtime in the file.
 - DDEV runs never prompt for values, so they leave `.ddev/wp-ssh.yaml` as it is.
 - `domains add` edits the domain mappings in the file.
@@ -84,7 +84,7 @@ integration: "standalone"                      # ddev | wp-env | standalone
 ```
 
 :::tip[Keep secrets out of the file]
-Never put `clone_db_password` in a committed config file, and never put private key material anywhere. SSH uses your normal OpenSSH setup: `~/.ssh/config`, loaded identities, and agent forwarding all work as they do in your terminal.
+Never put `clone_db_password` or private `local_admin` credentials in a committed config file, and never put private key material anywhere. SSH uses your normal OpenSSH setup: `~/.ssh/config`, loaded identities, and agent forwarding all work as they do in your terminal.
 :::
 
 ## Key reference
@@ -376,7 +376,7 @@ wp-ssh-bridge plugins remove
 
 ## Flag reference [#flags]
 
-`init`, `pull`, `push`, and `clone` share one set of flags. Each flag overrides the key of the same meaning for that run, and `init` writes it into the config file. `init` rejects the flags that only make sense during a transfer: `--skip-db`, `--skip-files`, `--skip-import`, and the clone database options `--db-host`, `--db-name`, `--db-user`, `--db-password`, and `--db-prefix`.
+`init`, `pull`, `push`, and `clone` share one set of flags. Each flag overrides the key of the same meaning for that run, and `init` writes it into the config file. `init` rejects the flags that only make sense during a transfer: `--skip-db`, `--skip-files`, `--skip-import`, `--local-admin`, `--skip-pseudonymize`, `--allow-pseudonymized-push`, and the clone database options `--db-host`, `--db-name`, `--db-user`, `--db-password`, and `--db-prefix`.
 
 ### Source and target addresses
 

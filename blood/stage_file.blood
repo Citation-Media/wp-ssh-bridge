@@ -1,0 +1,102 @@
+namespace bridge
+
+priv struct StageTarget {
+    prefix: str = ""
+    database: str = ""
+    host: str = ""
+}
+
+priv struct StageState {
+    path: str = ""
+    previous: StageTarget = StageTarget {}
+    edits: Option<DumpEdits> = .None
+}
+
+// The session guard also calls this after a rejected plan, a failed
+// import, or an interrupt unwinding the command.
+priv fn stage_remove(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    discard_file(path) catch {
+        HostError { message } => ui("warning", "Could not remove local database export: $message")
+    }
+}
+
+priv fn stage_cleanup(state: StageState) needs { std.sys.Fs, std.sys.Stdio } {
+    if !state.path.is_empty() { stage_remove(state.path) }
+}
+
+priv fn stage_write(fd: std.os.Fd, path: str, bytes: [u8]) needs { std.sys.Fs } fails { HostError } {
+    std.sys.Fs.write_all(fd, bytes) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "write $path: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+}
+
+priv fn stage_stream(mut d: StageDump, source: u64, fd: std.os.Fd, path: str, expected: u64)
+    needs { std.sys.Fs, NativeIO } fails { HostError } {
+    let input = Vec.filled<u8>(1048576, 0)
+    let partial = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let plain = d.matcher.pairs.is_empty()
+    let received: u64 = 0
+    loop {
+        let n = gzip_read(source, mut input.view_of_mut())?
+        received += n
+        // A whole gzip member can disappear without invalidating the
+        // remaining CRCs. Check the original SQL length before import.
+        if expected != 0 && (received > expected || (n == 0 && received != expected)) {
+            fail HostError { message: "invalid or incomplete compressed database dump" }
+        }
+        if n == 0 { stage_finish(mut d, partial, mut out)? }
+        else { stage_feed(mut d, mut partial, input[0..n], mut out)? }
+        if plain && n != 0 { stage_write(fd, path, input[0..n])? }
+        if !out.is_empty() {
+            stage_write(fd, path, out.view_of())?
+            sql_clear(mut out)
+        }
+        if n == 0 { break }
+    }
+}
+
+priv fn stage_probe(path: str, prefix: str) -> str needs { NativeIO } fails { HostError } {
+    let source = gzip_open(path, false)?
+    defer gzip_release(source)
+    let input = Vec.filled<u8>(1048576, 0)
+    let partial = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let d = StageDump { prefix: prefix.clone(), probe: true }
+    while !d.done {
+        let n = gzip_read(source, mut input.view_of_mut())?
+        if n == 0 { stage_finish(mut d, partial, mut out)?; break }
+        stage_feed(mut d, mut partial, input[0..n], mut out)?
+    }
+    d.url
+}
+
+// Open with O_EXCL and mode 0600. A failed rewrite discards this file
+// before retrying the original dump in a fresh private file.
+priv fn stage_unpack(mut d: StageDump, dir: str, expected: u64) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, NativeIO } fails { HostError } {
+    let source = gzip_open(std.path.join(dir, "db.sql.gz"), false)?
+    defer gzip_release(source)
+    let suffix = std.sys.Random.bytes(12) catch {
+        std.os.Errno { .. } => fail HostError { message: "could not create private SQL file" }
+    }
+    let leaf = "db-"
+    std.enc.push_hex(mut leaf, suffix, suffix.len())
+    leaf.push(".sql")
+    let path = std.path.join(dir, leaf)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "open $path: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+    let failure: Option<str> = .None
+    stage_stream(mut d, source, fd, path, expected) catch { HostError { message } => { failure = .Some(message.clone()) } }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, .. } => {
+            if failure.is_none() { failure = .Some("close $path: ${std.text.ascii_lower_str(kind.message())}") }
+        }
+    }
+    if failure is .Some(message) {
+        stage_remove(path)
+        fail HostError { message: message.clone() }
+    }
+    path
+}

@@ -1,0 +1,231 @@
+namespace bridge
+
+// Resolve the project and transfer options once per invocation.
+priv struct Transfer {
+    runtime: Runtime
+    root: str
+    wordpress: str
+    clone: bool
+    files: bool
+    database: bool
+    importing: bool
+    clean: bool
+    scp: bool
+}
+
+priv fn transfer(c: Call, rt: Runtime, start: str) -> Transfer {
+    let files = !enabled(c, "skip-files") && !(c.command is "provider db-pull" | "provider db-push")
+    let database = !enabled(c, "skip-db") && !(c.command is "provider files-pull" | "provider files-push")
+    let explicit = c.command == "plugins remove" && flag(c, "project-root") != ""
+    Transfer {
+        runtime: rt.clone()
+        root: if explicit { start.clone() } else { rt.root.clone() }
+        wordpress: if c.command is "plugins remove" | "provider remove-blocked-plugins" { c.root.clone() } else { "" }
+        clone: c.command == "clone"
+        files
+        database
+        importing: database && !enabled(c, "skip-import")
+        clean: enabled(c, "clean-target")
+        scp: enabled(c, "force-scp")
+    }
+}
+
+priv fn read_config(path: str) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let contents = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return default_config()
+        std.sys.IoError { kind: .IsDir, .. } => fail ConfigError { message: "read $path: is a directory" }
+        std.sys.IoError { kind: .Denied, .. } => fail ConfigError { message: "open $path: permission denied" }
+        std.sys.IoError { .. } => fail ConfigError { message: "cannot read $path" }
+        std.Malformed { .. } => fail ConfigError { message: "invalid UTF-8 in $path" }
+    }
+    parse_config(contents, path)?
+}
+
+priv fn project(c: Call) needs { NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError, CliError, ConfigError, std.sys.IoError } {
+    if c.command == "domains add" { validate_pair(flag(c, "old"), flag(c, "new"))? }
+    let explicit = flag(c, "project-root")
+    let start = std.sys.Fs.resolve(if explicit.is_empty() { "." } else { explicit })?
+    let pin = if callback(c.command) { "" } else { flag(c, "integration") }
+    let rt = resolve_runtime(start, pin, flag(c, "config-file"))?
+    let ddev = rt.mode == "ddev"
+    check_runtime(c.command, rt)?
+    if c.command == "plugins remove" && explicit.is_empty() && rt.mode == "standalone" && !(std.sys.Fs.exists(rt.path) ?? false) {
+        fail CliError { message: "no DDEV, wp-env, or configured standalone project found; run from the project root or pass --project-root" }
+    }
+    let cfg = read_config(rt.path)?
+    apply_project_env(mut cfg, c.command)
+    if c.command == "domains list" {
+        std.sys.Stdio.write_out(domain_list(cfg))?
+        return
+    }
+    let defaults = default_config()
+    if ddev && c.command != "plugins remove" {
+        defaults.values.insert("local_wp_path", rt.docroot.clone())
+        defaults.values.insert("local_url", rt.url.clone())
+        for key in ["local_wp_path", "local_url"] {
+            if value(cfg, key) == "" { cfg.values.insert(key.clone(), value(defaults, key)) }
+        }
+    }
+    apply_flags(mut cfg, c)
+    if c.command == "domains add" {
+        add_domain(mut cfg, flag(c, "old"), flag(c, "new"), flag(c, "direction"))?
+    }
+    if (c.command is "init" | "pull" | "push" | "clone") && !enabled(c, "silent") && (!ddev || c.command == "init") {
+        prompt_config(mut cfg, c.command)?
+    }
+    let t = transfer(c, rt, start)
+    let local = if c.command is "init" | "domains add" | "provider install" { LocalState {} }
+        else { local_state(rt)? }
+    let lock = std.sync.Mutex.new(Session { cfg: cfg.clone(), t: t.clone(), local })
+    defer release_session(move lock)
+    provide { Platform.Live(lock) } { execute_project(c, t, rt, cfg, defaults, lock)? }
+}
+
+priv fn execute_project(c: Call, t: Transfer, rt: Runtime, cfg: Config, defaults: Config, lock: std.sync.Mutex<Session>)
+    needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } fails { HostError, CliError, ConfigError } {
+    let ddev = rt.mode == "ddev"
+    match c.command {
+        "init" => {
+            validate_reset(cfg)?
+            validate_privacy(cfg)?
+            validate_target(cfg, "pull", false)?
+            validate_target(cfg, "push", false)?
+            save(rt, cfg, defaults)?
+            install(rt, cfg, c)?
+            let address = configured_address(cfg, "pull")
+            let path = remote_path(cfg, "pull")
+            let provider = value(cfg, "provider")
+            send("success", "Configured $provider pull source for $address:$path")?
+            let raw = value(cfg, "pull_destination")
+            if !raw.is_empty() {
+                if resolve_destination(raw) is .Some(dest) { send("info", "Pull source resolves to ${dest.describe()}")? }
+            }
+            send("success", "Project files updated")?
+        }
+        "pull" | "clone" => {
+            validate_reset(cfg)?
+            if value(cfg, "skip_pseudonymize") != "true" { validate_privacy(cfg)? }
+            validate_target(cfg, "pull", true)?
+            if c.command == "clone" { validate_clone_db(cfg, !enabled(c, "skip-files"))? }
+            prepare(c, rt, cfg, defaults)?
+            pull(c, t, cfg, lock)?
+        }
+        "push" => {
+            validate_target(cfg, "push", true)?
+            prepare(c, rt, cfg, defaults)?
+            push(c, t, cfg)?
+        }
+        "domains add" => {
+            save(rt, cfg, defaults)?
+            if ddev { install(rt, cfg, c)? }
+            send("success", "Domain replacement configured")?
+        }
+        "provider install" => {
+            install(rt, cfg, c)?
+            send("success", "Provider files installed")?
+        }
+        "plugins remove" => plugins(t.root, cfg)?
+        _ => provider_step(c.command, t, cfg, lock)?
+    }
+}
+
+priv fn install(rt: Runtime, cfg: Config, c: Call) needs { Platform, std.sys.Fs, std.sys.Env } fails { HostError, ConfigError } {
+    let list = if value(cfg, "plugin_remove_file").is_empty() { "" } else { property("plugin-list")? }
+    install_project(rt.root, rt.mode == "ddev", cfg, flag(c, "binary"), list)?
+}
+
+priv fn prepare(c: Call, rt: Runtime, cfg: Config, defaults: Config) needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { HostError, ConfigError } {
+    if rt.mode == "ddev" {
+        install(rt, cfg, c)?
+        if !enabled(c, "silent") && !enabled(c, "yes") { confirm_operation(cfg, c.command)? }
+        return
+    }
+    if rt.mode == "wp-env" { step("warn-mounts")? }
+    if !enabled(c, "silent") {
+        save(rt, prompted_config(cfg, read_config(rt.path)?), defaults)?
+    }
+}
+
+// One-shot credentials and permissions must not become project defaults.
+priv fn prompted_config(cfg: Config, previous: Config) -> Config {
+    let saved = cfg.clone()
+    for key in ["clone_db_password", "local_admin", "skip_pseudonymize", "allow_pseudonymized_push"] {
+        saved.values.insert(key.clone(), value(previous, key))
+    }
+    saved
+}
+
+priv fn save(rt: Runtime, cfg: Config, defaults: Config) needs { std.sys.Fs } fails { ConfigError } {
+    if rt.mode != "ddev" { return write_project_file(rt.path, config_yaml(cfg, defaults))? }
+    let local = cfg.clone()
+    for key in ["local_wp_path", "plugin_remove_file"] {
+        let path = value(cfg, key)
+        if std.path.is_abs(path) {
+            let rel = std.path.relative(rt.root, std.path.normalize(path))
+            if rel != ".." && !rel.starts_with("../") { local.values.insert(key.clone(), rel) }
+        }
+    }
+    write_project_file(rt.path, config_yaml(local, defaults))?
+}
+
+priv fn check_runtime(cmd: str, rt: Runtime) fails { CliError } {
+    let mode = rt.mode
+    if mode != "ddev" {
+        if cmd == "provider install" { fail CliError { message: "provider install requires DDEV mode; `ddev describe -j` did not succeed" } }
+        if callback(cmd) { fail CliError { message: "provider runtime commands require DDEV mode; `ddev describe -j` did not succeed" } }
+    } else if cmd == "init" {
+        let kind = rt.kind
+        if kind != "" && kind != "wordpress" {
+            fail CliError { message: "wp-ssh-bridge only supports DDEV WordPress projects; detected ${quoted(kind)}" }
+        }
+    }
+    if cmd == "push" && mode == "wp-env" {
+        fail CliError { message: "push does not support wp-env projects; the local WordPress tree is managed by wp-env and its mounted plugin, theme, and upload directories are empty on the host, so pushing it would delete those files on the target. Push from a standalone checkout instead" }
+    }
+    if cmd == "clone" && mode != "standalone" {
+        let label = if mode == "ddev" { "DDEV" } else { "wp-env" }
+        fail CliError { message: "clone does not support $label projects; it copies a live WordPress site host-to-host into a standalone target. Run clone against a plain target directory, not a $label project root" }
+    }
+}
+
+priv fn apply_project_env(mut cfg: Config, command: str) needs { std.sys.Env } {
+    if command is "init" | "domains add" {
+        let saved = cfg.clone()
+        apply_env(mut cfg)
+        cfg = prompted_config(cfg, saved)
+    } else {
+        apply_env(mut cfg)
+    }
+}
+
+priv fn apply_flags(mut cfg: Config, c: Call) {
+    for name in ["provider", "local-wp-path", "plugin-remove-file", "local-url", "local-admin", "db-reset", "push-url"] {
+        let v = flag(c, name)
+        if !v.is_empty() { cfg.values.insert(name.replace("-", "_"), v) }
+    }
+    for name in ["clone-images", "skip-search-replace", "skip-pseudonymize", "allow-pseudonymized-push", "skip-cache-rebuild", "skip-placeholders"] {
+        if enabled(c, name) { cfg.values.insert(name.replace("-", "_"), "true") }
+    }
+    overlay_target(mut cfg, c, "pull", "")
+    overlay_target(mut cfg, c, "push", "push-")
+    if c.command == "push" { overlay_target(mut cfg, c, "push", "") }
+    if c.command == "init" && flag(c, "integration") != "" { cfg.values.insert("integration", flag(c, "integration")) }
+    if c.command == "clone" {
+        cfg.values.insert("skip_pseudonymize", "true")
+        for key in ["host", "name", "user", "password", "prefix"] {
+            let v = flag(c, "db-$key")
+            if !v.is_empty() { cfg.values.insert("clone_db_$key", v) }
+        }
+    }
+}
+
+priv fn overlay_target(mut cfg: Config, c: Call, side: str, prefix: str) {
+    if flag(c, "${prefix}destination") != "" {
+        for key in ["user", "host", "port"] { let _ = cfg.values.remove("${side}_$key") }
+    }
+    for key in ["destination", "user", "host", "port", "remote-path", "remote-tmp-dir"] {
+        let v = flag(c, "$prefix$key")
+        let suffix = key.replace("-", "_")
+        if !v.is_empty() { cfg.values.insert("${side}_$suffix", v) }
+    }
+}

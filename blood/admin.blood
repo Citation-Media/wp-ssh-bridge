@@ -1,0 +1,116 @@
+namespace bridge
+
+// The marker is written by the export filter. Match its date prefix alone
+// so later format changes cannot turn a marked DB into an unguarded push.
+priv fn marked_copy(marker: str) -> bool {
+    if marker.len() < 11 { return false }
+    for i in 0..11 {
+        let c = marker.byte(i)
+        match i {
+            4 | 7 => if c != '-' { return false },
+            10 => if c != 'T' { return false },
+            _ => if c < '0' || c > '9' { return false },
+        }
+    }
+    true
+}
+
+priv fn pseudonym_marker() -> str needs { Platform } fails { HostError } {
+    step("pseudonym-marker")?
+    property("wp-output")?
+}
+
+priv fn check_push(cfg: Config) needs { Platform } fails { HostError } {
+    if value(cfg, "allow_pseudonymized_push") == "true" { return }
+    let marker = pseudonym_marker() catch {
+        HostError { message } => fail HostError { message: "could not check whether the local database holds pseudonyms, so the push stops: $message; pass --allow-pseudonymized-push when the target's data may be overwritten" }
+    }
+    if marked_copy(marker) {
+        fail HostError { message: "the local database holds pseudonyms from a pull on $marker, and pushing it would replace the target's real users, customers, and orders; use --skip-db to push files only, or --allow-pseudonymized-push when the target's data may be overwritten" }
+    }
+}
+
+priv fn php_literal(value: str) -> str {
+    let escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    "'$escaped'"
+}
+
+priv fn admin_script(login: str, password: str, domain: str) -> str {
+    let email = php_literal("local-admin@$domain")
+    "is_int(wp_insert_user(array('user_login' => ${php_literal(login)}, 'user_pass' => ${php_literal(password)}, 'user_email' => $email, 'display_name' => 'Local admin', 'role' => 'administrator'))) || WP_CLI::error('WordPress did not accept the account.');"
+}
+
+test "only the leading ISO timestamp denotes a pseudonymized database" {
+    assert marked_copy("2026-01-02T03:04:05Z")
+    assert !marked_copy("2026-01-02")
+    assert !marked_copy(" 2026-01-02T")
+    assert !marked_copy("2026-01-0aT")
+}
+
+test "admin passwords remain a single quoted PHP literal" {
+    assert php_literal("a'b\\c") == "'a\\'b\\\\c'"
+}
+
+priv fn create_admin(login: str, password: str, domain: str) needs { WordPress } fails { HostError } {
+    // Record the account before insertion so a later push can lock it.
+    let _ = WordPress.run(WPCommand {
+        side: "local", mode: "filtered",
+        args: ["option", "update", "wp_ssh_bridge_local_admin", login.clone(), "--autoload=no"],
+    })?
+    let _ = WordPress.run(WPCommand {
+        side: "local", mode: "filtered", args: ["eval", admin_script(login, password, domain)],
+    })?
+    if wp_multisite(.Local) {
+        let _ = WordPress.run(WPCommand {
+            side: "local", mode: "filtered", args: ["super-admin", "add", login.clone()],
+        })?
+    }
+}
+
+priv fn local_admin(mode: str, cfg: Config) needs { Platform } fails { HostError } {
+    let credentials = value(cfg, "local_admin")
+    let explicit = !credentials.is_empty()
+    if !explicit && (mode is "ddev" | "wp-env") { credentials = "admin:admin" }
+    if credentials is "" | "none" { return }
+    if !admin_ok(credentials) {
+        send("warning", "Could not create the local administrator: local_admin must be login:password, for example admin:admin, or none; the login may contain letters, numbers, and _ . @ -")?
+        return
+    }
+    let marker = pseudonym_marker() catch {
+        HostError { message } => {
+            send("warning", "Could not create the local administrator: $message")?
+            return
+        }
+    }
+    if !marked_copy(marker) {
+        if explicit {
+            send("info", "No local administrator created: the local database holds real data, so its own logins work.")?
+        }
+        return
+    }
+    let split = credentials.find(":") ?? 0
+    let login = credentials[0..split].clone()
+    let password = credentials[split+1..credentials.len()].clone()
+    let domain = value(cfg, "pseudonymize_email_domain")
+    if domain.is_empty() { domain = "example.invalid" }
+    provide { WordPress.Live() } {
+        let lookup = WPCommand { side: "local", mode: "silent", args: ["user", "get", login.clone(), "--field=ID"] }
+        if (try WordPress.run(lookup)).is_ok() {
+            WordPress.report("info", "Local administrator not created: an account named $login already exists and stays as it is.")
+            return
+        }
+        create_admin(login, password, domain) catch {
+            HostError { message } => {
+                WordPress.report("error", "Creating local administrator failed: $message")
+                WordPress.report("warning", "The pull is complete, but the local administrator could not be set up: $message")
+                return
+            }
+        }
+        WordPress.report("success", "Local administrator $login created")
+        if credentials == "admin:admin" {
+            WordPress.report("info", "Log in with admin / admin. Choose another account with local_admin, or none to switch this off.")
+        } else {
+            WordPress.report("info", "Log in as $login with the password from local_admin.")
+        }
+    }
+}

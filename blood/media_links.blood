@@ -1,0 +1,78 @@
+namespace bridge
+
+// The uploads root may be a symlink to another volume. Refuse paths
+// descending through a second symlink into unrelated local directories.
+priv fn media_local_parent(uploads: str, file: str) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent(file) ?? ""
+    while !dir.is_empty() && dir != "." {
+        let path = std.path.join(uploads, dir)
+        if (try std.sys.Fs.lstat(path)) is .Ok(info) {
+            if info.kind != .Dir { return false }
+        }
+        dir = std.path.parent(dir) ?? ""
+    }
+    true
+}
+
+priv fn media_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Every link to a given size and shade shares this file. Create it
+    // read-only (0444) so editing one image cannot alter the others.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 292)?
+    std.sys.Fs.write_all(fd, bytes) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail std.sys.IoError { kind, path: path.clone() }
+        }
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+priv fn media_link(uploads: str, found: MediaReport) -> u64 needs { std.sys.Fs } fails { HostError } {
+    let sites: Map<str, u64> = Map.new()
+    for i in 0..found.sites.len() { sites.insert(found.sites[i].directory.clone(), i) }
+    let generated = std.path.join(uploads, MEDIA_GENERATED)
+    let links: Map<str, str> = Map.new()
+    let needed: Set<str> = Set.new()
+    let by_site: Map<str, Vec<MediaPicture>> = Map.new()
+    for entry in found.images {
+        let (path, width, height, clear) = entry
+        let .Some(file) = media_upload_path(path) else { continue }
+        if !media_local_parent(uploads, file) || media_exists(std.path.join(uploads, file)) { continue }
+        let picture = media_picture(path, width, height, clear)
+        if !sites.contains(picture.site) { picture.site = "" }
+        let name = media_name(picture)
+        if needed.insert(name.clone()) { by_site.push_entry(picture.site.clone(), move picture) }
+        links.insert(move file, move name)
+    }
+    if links.is_empty() { return 0 }
+    try {
+        std.sys.Fs.make_dir_all(uploads)?
+        std.sys.Fs.create_dir_mode(generated, 493)?
+        // Keep only one site's logo in memory. Do not publish any links
+        // until all of their targets have been written successfully.
+        for i in 0..by_site.len() {
+            let directory = by_site.keys_view()[i]
+            let style = if sites.get_view(directory) is .Some(index) {
+                media_style(uploads, found.sites[index])
+            } else { MediaStyle {} }
+            for p in by_site.values_view()[i] {
+                let name = media_name(p)
+                let .Ok(data) = try media_encode(p, style) else {
+                    fail HostError { message: "could not encode $name" }
+                }
+                media_write(std.path.join(generated, name), data)?
+            }
+        }
+        for i in 0..links.len() {
+            let path = std.path.join(uploads, links.keys_view()[i])
+            let parent = std.path.parent(path) ?? "."
+            let target = std.path.join(generated, links.values_view()[i])
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.symlink(std.path.relative(parent, target), path)?
+        }
+    } catch {
+        HostError { message } => fail HostError { message },
+        std.sys.IoError { kind, .. } => fail HostError { message: "could not create placeholders under $uploads: ${kind.message()}" }
+    }
+    links.len()
+}

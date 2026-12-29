@@ -1,0 +1,240 @@
+namespace bridge
+
+@inline
+priv fn scan_starts(s: [u8], at: u64, prefix: [u8]) -> bool {
+    prefix.len() <= s.len() - at && std.slice.eq(s[at..at + prefix.len()], prefix)
+}
+
+@inline
+priv fn scan_space(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn scan_numeric_entity(s: [u8], code: u64) -> u64 {
+    if s.len() < 4 || s[0] != '&' || s[1] != '#' { return 0 }
+    let hex = s[2] is 'x' | 'X'
+    let base: u64 = if hex { 16 } else { 10 }
+    let start: u64 = if hex { 3 } else { 2 }
+    let i = start
+    let value: u64 = 0
+    while i < s.len() && i - start < 8 {
+        let d = scan_hex(s[i])
+        if d >= base { break }
+        value = value * base + d
+        i += 1
+    }
+    if i == start || i >= s.len() || s[i] != ';' || value != code { return 0 }
+    i + 1
+}
+
+// Return the local-part end and domain start. A zero domain start means
+// that this byte did not introduce any supported spelling of an @.
+priv fn scan_at_marker(s: [u8], i: u64) -> (u64, u64) {
+    match s[i] {
+        '@' => {
+            if i > 0 && s[i - 1] == '\\' { return (i - 1, i + 1) }
+            return (i, i + 1)
+        }
+        '%' => {
+            if scan_starts(s, i, b"%40") { return (i, i + 3) }
+            if scan_starts(s, i, b"%2540") { return (i, i + 5) }
+        }
+        '\\' => {
+            if scan_starts(s, i, b"\\u0040") { return (i, i + 6) }
+        }
+        '&' => {
+            if scan_starts(s, i, b"&commat;") { return (i, i + 8) }
+            let n = scan_numeric_entity(s[i..s.len()], 64)
+            if n > 0 { return (i, i + n) }
+        }
+        '(' | '[' => {
+            if s.len() - i >= 4 && (s[i + 1] | 32) == 'a' && (s[i + 2] | 32) == 't' &&
+                (s[i + 3] is ')' | ']') {
+                let left = i
+                while left > 0 && scan_space(s[left - 1]) { left -= 1 }
+                let right = i + 4
+                while right < s.len() && scan_space(s[right]) { right += 1 }
+                return (left, right)
+            }
+        }
+        _ => {}
+    }
+    (0, 0)
+}
+
+pub fn scan_has_at_marker(s: [u8], i: u64) -> bool {
+    if i >= s.len() { return false }
+    let (_, domain) = scan_at_marker(s, i)
+    domain > 0
+}
+
+priv fn scan_named_entity(s: [u8], i: u64) -> u64 {
+    if i + 1 >= s.len() || !scan_alpha(s[i + 1]) { return 0 }
+    let j = i + 2
+    while j < s.len() && j - i <= 16 && scan_alnum(s[j]) { j += 1 }
+    if j >= s.len() || s[j] != ';' { return 0 }
+    let word = s[i + 1..j]
+    if std.slice.eq(word, b"lt") || std.slice.eq(word, b"gt") || std.slice.eq(word, b"amp") ||
+        std.slice.eq(word, b"quot") || std.slice.eq(word, b"apos") || std.slice.eq(word, b"nbsp") ||
+        std.slice.eq(word, b"commat") || std.slice.eq(word, b"period") { return 0 }
+    j + 1 - i
+}
+
+priv fn scan_high_escape(s: [u8], i: u64) -> u64 {
+    if s[i] == '%' && s.len() - i >= 3 && scan_hex(s[i + 1]) >= 8 &&
+        scan_hex(s[i + 1]) < 16 && scan_hex(s[i + 2]) < 16 { return 3 }
+    if s[i] == '\\' && s.len() - i >= 6 && s[i + 1] == 'u' {
+        let value: u64 = 0
+        for j in i + 2..i + 6 {
+            let digit = scan_hex(s[j])
+            if digit == 16 { return 0 }
+            value = (value << 4) | digit
+        }
+        if value >= 128 { return 6 }
+    }
+    0
+}
+
+priv fn scan_ascii_escape(s: [u8], i: u64) -> u64 {
+    if s[i] == '\\' {
+        if i + 1 < s.len() && (s[i + 1] is 'n' | 'r' | 't' | 'b' | 'f' | '/' | '"' | '\\') { return 2 }
+        if s.len() - i >= 6 && scan_starts(s, i, b"\\u00") &&
+            scan_hex(s[i + 4]) < 8 && scan_hex(s[i + 5]) < 16 { return 6 }
+    }
+    if s[i] == '%' && s.len() - i >= 3 && scan_hex(s[i + 1]) < 8 && scan_hex(s[i + 2]) < 16 { return 3 }
+    0
+}
+
+priv fn scan_local_unit(s: [u8], i: u64) -> u64 {
+    let c = s[i]
+    if scan_word(c) || (c is '.' | '_' | '+' | '-') { return 1 }
+    if c == '%' && s.len() - i >= 3 && s[i + 1] == '2' && (s[i + 2] | 32) == 'b' { return 3 }
+    let after_letter = i > 0 && scan_alpha(s[i - 1])
+    if c == '\\' && after_letter && scan_starts(s, i, b"\\u0027") { return 6 }
+    if c == '\'' && after_letter && i + 1 < s.len() && scan_alpha(s[i + 1]) { return 1 }
+    if c == '&' && i > 0 && scan_alnum(s[i - 1]) {
+        let n = scan_numeric_entity(s[i..s.len()], 39)
+        if n > 0 && after_letter { return n }
+        return scan_named_entity(s, i)
+    }
+    scan_high_escape(s, i)
+}
+
+priv fn scan_local_start(s: [u8], end: u64, copied: u64) -> u64 {
+    // At most 64 local-part bytes, each represented by up to six bytes
+    // of escaped input. Restart after markup or a wrapping ASCII escape.
+    let start = end
+    while start > copied && end - start < 384 {
+        let c = s[start - 1]
+        if !scan_word(c) && !(c is '.' | '_' | '+' | '-' | '%' | '&' | ';' | '#' | '\\' | '\'') { break }
+        start -= 1
+    }
+    let i = start
+    while i < end {
+        let n = scan_local_unit(s, i)
+        if n > 0 {
+            i += n
+        } else {
+            let escaped = scan_ascii_escape(s, i)
+            i += if escaped == 0 { 1 } else { escaped }
+            start = i
+        }
+    }
+    start
+}
+
+priv fn scan_dot(s: [u8], i: u64) -> u64 {
+    if i == s.len() { return 0 }
+    match s[i] {
+        '.' => return 1,
+        '%' => {
+            if s.len() - i >= 3 && s[i + 1] == '2' && (s[i + 2] | 32) == 'e' { return 3 }
+        }
+        '\\' => {
+            if scan_starts(s, i, b"\\u002e") || scan_starts(s, i, b"\\u002E") { return 6 }
+        }
+        '&' => {
+            if scan_starts(s, i, b"&period;") { return 8 }
+            return scan_numeric_entity(s[i..s.len()], 46)
+        }
+        ' ' | '\t' | '(' | '[' => {
+            let j = i
+            while j < s.len() && scan_space(s[j]) { j += 1 }
+            if s.len() - j >= 5 && (s[j] is '(' | '[') && (s[j + 1] | 32) == 'd' &&
+                (s[j + 2] | 32) == 'o' && (s[j + 3] | 32) == 't' && (s[j + 4] is ')' | ']') {
+                j += 5
+                while j < s.len() && scan_space(s[j]) { j += 1 }
+                return j - i
+            }
+        }
+        _ => {}
+    }
+    0
+}
+
+priv fn scan_tld(s: [u8], i: u64) -> u64 {
+    if s.len() - i >= 4 && (s[i] | 32) == 'x' && (s[i + 1] | 32) == 'n' && s[i + 2] == '-' && s[i + 3] == '-' {
+        let j = i + 4
+        while j < s.len() && (scan_alnum(s[j]) || s[j] == '-') { j += 1 }
+        if j == i + 4 { return 0 }
+        return j
+    }
+    let j = i
+    let units: u64 = 0
+    while j < s.len() {
+        if scan_alpha(s[j]) || s[j] >= 128 {
+            j += 1
+        } else {
+            let n = scan_high_escape(s, j)
+            if n == 0 { break }
+            j += n
+        }
+        units += 1
+    }
+    if units < 2 { return 0 }
+    while j < s.len() && scan_alnum(s[j]) { j += 1 }
+    j
+}
+
+priv fn scan_domain(s: [u8], at: u64) -> u64 {
+    if s[at] == '[' {
+        let j = at + 1
+        while j < s.len() && j - at < 48 && (scan_hex(s[j]) < 16 || (s[j] is ':' | '.')) { j += 1 }
+        if j > at + 1 && j < s.len() && s[j] == ']' { return j + 1 }
+        return 0
+    }
+    let pos = at
+    let best: u64 = 0
+    for label in 0..16 {
+        let i = pos
+        while i < s.len() {
+            if scan_word(s[i]) || s[i] == '-' {
+                i += 1
+                continue
+            }
+            let n = if s[i] == '&' { scan_named_entity(s, i) } else { scan_high_escape(s, i) }
+            if n == 0 { break }
+            i += n
+        }
+        if i == pos { break }
+        if label > 0 {
+            let end = scan_tld(s, pos)
+            if end != 0 { best = end }
+        }
+        let dot = scan_dot(s, i)
+        if dot == 0 { break }
+        pos = i + dot
+    }
+    best
+}
+
+priv fn scan_email(s: [u8], i: u64, copied: u64) -> ScanHit {
+    let (left, right) = scan_at_marker(s, i)
+    if right == 0 || left <= copied || right >= s.len() { return ScanHit {} }
+    let end = scan_domain(s, right)
+    if end == 0 { return ScanHit {} }
+    let start = scan_local_start(s, left, copied)
+    if start >= left { return ScanHit {} }
+    let raw = s[start..end]
+    let file = if scan_encoded(raw) { scan_file_address(scan_address(raw)) } else { scan_file_address(raw) }
+    if file { return ScanHit { next: end } }
+    scan_hit(.Email, start, end)
+}

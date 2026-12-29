@@ -1,0 +1,99 @@
+namespace bridge
+
+// The session quotes each filename and retains the paths for cleanup
+// even if SSH exits before the remote trap runs.
+@derive(std.Json)
+priv struct DumpCommands {
+    file: str
+    gzip: str
+    directory: str
+    prelude: str
+    setup: str
+    cleanup: str
+    export: str
+}
+
+priv fn dump_script(d: DumpCommands, push: bool) -> str {
+    let files = "${d.file} ${d.gzip}"
+    let script = "set -eu; cleanup() { rm -f $files || true; ${d.cleanup}; }; trap cleanup INT TERM HUP EXIT; cd ${d.directory}; ${d.prelude} ${d.setup} "
+    if push {
+        script.push("gzip -dc ${d.gzip} > ${d.file}; wp_ssh_wp --allow-root db import ${d.file}; ${d.cleanup}; trap - EXIT; rm -f $files")
+    } else {
+        script.push("rm -f $files; ${d.export} gzip -f ${d.file}; ${d.cleanup}; trap - EXIT")
+    }
+    script
+}
+
+priv fn dump_command(push: bool) -> str needs { Platform } fails { HostError } {
+    let raw = property("dump-commands")?
+    let d = std.json.decode<DumpCommands>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid database transfer parameters" }
+    }
+    dump_script(d, push)
+}
+
+// Preserve the original error even if the second cleanup attempt also fails.
+priv fn cleanup_dump(label: str) needs { Platform } {
+    step("cleanup-export") catch {
+        HostError { message } => {
+            Platform.step("warning", "Could not remove $label: $message") catch { HostError { .. } => return }
+        }
+    }
+}
+
+priv fn database_pull(cfg: Config, lock: std.sync.Mutex<Session>) needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+    send("prepare-dump", "pull")?
+    // No source dump may exist on either machine in this branch.
+    if value(cfg, "skip_pseudonymize") != "true" {
+        lock.with { mut s => stream_pull(mut s)? }
+        return
+    }
+    send("export-source", dump_command(false)?)?
+    try {
+        step("download")?
+        step("record-prefix")?
+        step("remove-export")?
+    } catch {
+        HostError { message } => {
+            cleanup_dump("remote database export")
+            fail HostError { message }
+        }
+    }
+}
+
+priv fn database_push(cfg: Config) needs { Platform } fails { HostError } {
+    send("prepare-dump", "push")?
+    let url = value(cfg, "push_url")
+    if url.is_empty() {
+        step("target-url")?
+        url = property("wp-output")?
+        if url.is_empty() && value(cfg, "skip_search_replace") != "true" && cfg.push.is_empty() {
+            fail HostError { message: "fatal: the push target URL is unknown because it could not be read from the target, which usually has no installed WordPress site yet, so the local URLs would stay in the target database. Set push_url, WP_SSH_PUSH_URL, or --push-url, add a push domain mapping, or pass --skip-search-replace to keep the local URLs" }
+        }
+    }
+    if !url.is_empty() { send("cache-url", url)? }
+    step("local-dump")?
+    step("lock-admin")?
+    let script = dump_command(true)?
+    try {
+        step("upload")?
+        send("import-target", script)?
+    } catch {
+        HostError { message } => {
+            cleanup_dump("push target database transfer files")
+            fail HostError { message }
+        }
+    }
+}
+
+test "plain database transfers install traps before operations and keep only a successful pull" {
+    let d = DumpCommands {
+        file: "'/tmp/my dump.sql'", gzip: "'/tmp/my dump.sql.gz'", directory: "'/wp'",
+        prelude: "boot;", setup: "setup;", cleanup: "clear", export: "export_db;",
+    }
+    let pull = dump_script(d, false)
+    assert pull.contains("trap cleanup INT TERM HUP EXIT; cd '/wp'; boot; setup;")
+    assert pull.ends_with("export_db; gzip -f '/tmp/my dump.sql'; clear; trap - EXIT")
+    let push = dump_script(d, true)
+    assert push.ends_with("db import '/tmp/my dump.sql'; clear; trap - EXIT; rm -f '/tmp/my dump.sql' '/tmp/my dump.sql.gz'")
+}

@@ -1,0 +1,97 @@
+namespace bridge
+
+// The same definitions drive parsing and command usage, including the
+// historical callback names printed by DDEV.
+priv struct Flag {
+    name: str
+    description: str
+    initial: str = ""
+    boolean: bool = false
+}
+
+priv fn options(command: str, binary: str) -> Vec<Flag> {
+    let flags: Vec<Flag> = []
+    match command {
+        "version" => {
+            flags.push(Flag { name: "short", description: "print only the semantic version", boolean: true })
+        }
+        "provider generate" => {
+            flags.push(Flag { name: "provider", description: "provider name", initial: "wp-ssh" })
+            flags.push(Flag { name: "binary", description: "binary path used by generated YAML", initial: "wp-ssh-bridge" })
+            flags.push(Flag { name: "kind", description: "provider, hook, or all", initial: "provider" })
+        }
+        "domains add" => {
+            flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
+            flags.push(Flag { name: "config-file", description: "YAML config file path" })
+            flags.push(Flag { name: "old", description: "source domain or URL" })
+            flags.push(Flag { name: "new", description: "target domain or URL" })
+            flags.push(Flag { name: "direction", description: "pull, push, or both", initial: "both" })
+            flags.push(Flag { name: "binary", description: "binary path used by generated provider files", initial: binary.clone() })
+            flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })
+        }
+        "domains list" => {
+            flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
+            flags.push(Flag { name: "config-file", description: "YAML config file path" })
+            flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })
+        }
+        "provider install" => {
+            flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
+            flags.push(Flag { name: "config-file", description: "YAML config file path" })
+            flags.push(Flag { name: "binary", description: "binary path used by generated provider files", initial: binary.clone() })
+            flags.push(Flag { name: "provider", description: "DDEV provider name" })
+        }
+        "init" | "pull" | "push" | "clone" => {
+            flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
+            flags.push(Flag { name: "config-file", description: "YAML config file path" })
+            flags.push(Flag { name: "binary", description: "binary path used by generated provider files", initial: binary.clone() })
+            flags.push(Flag { name: "silent", description: "do not prompt; use saved config, environment, and flags", boolean: true })
+            flags.push(Flag { name: "yes", description: "confirm without prompting", boolean: true })
+            flags.push(Flag { name: "y", description: "confirm without prompting", boolean: true })
+            flags.push(Flag { name: "skip-db", description: "pull/push files only", boolean: true })
+            flags.push(Flag { name: "skip-files", description: "pull/push database only", boolean: true })
+            flags.push(Flag { name: "skip-import", description: "pull only; download the database without importing it", boolean: true })
+            flags.push(Flag { name: "force-scp", description: "use scp/tar instead of rsync even when rsync is available", boolean: true })
+            flags.push(Flag { name: "skip-maintenance-mode", description: "skip enabling WordPress maintenance mode during write operations", boolean: true })
+            flags.push(Flag { name: "provider", description: "DDEV provider name" })
+            flags.push(Flag { name: "destination", description: "pull source SSH destination: [user@]host[:port], ssh:// URL, or ~/.ssh/config alias; push alias for --push-destination" })
+            flags.push(Flag { name: "user", description: "pull source SSH user; push alias for --push-user" })
+            flags.push(Flag { name: "host", description: "pull source SSH host; push alias for --push-host" })
+            flags.push(Flag { name: "port", description: "pull source SSH port; push alias for --push-port" })
+            flags.push(Flag { name: "remote-path", description: "pull source WordPress root; push alias for --push-remote-path" })
+            flags.push(Flag { name: "remote-tmp-dir", description: "pull source temporary directory; push alias for --push-remote-tmp-dir" })
+            flags.push(Flag { name: "push-destination", description: "push target SSH destination" })
+            flags.push(Flag { name: "push-user", description: "push target SSH user" })
+            flags.push(Flag { name: "push-host", description: "push target SSH host" })
+            flags.push(Flag { name: "push-port", description: "push target SSH port" })
+            flags.push(Flag { name: "push-remote-path", description: "push target WordPress root" })
+            flags.push(Flag { name: "push-remote-tmp-dir", description: "push target temporary directory" })
+            flags.push(Flag { name: "push-url", description: "push target public WordPress URL" })
+            flags.push(Flag { name: "local-wp-path", description: "local WordPress root, relative to the project root or absolute" })
+            flags.push(Flag { name: "clone-images", description: "include wp-content/uploads in a pull; let a push delete uploads missing locally", boolean: true })
+            flags.push(Flag { name: "plugin-remove-file", description: "plugin block list path" })
+            flags.push(Flag { name: "local-url", description: "local URL for search-replace" })
+            flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })
+            flags.push(Flag { name: "skip-search-replace", description: "skip URL search-replace", boolean: true })
+            flags.push(Flag { name: "skip-cache-rebuild", description: "skip rebuilding page builder CSS after the database transfer", boolean: true })
+            flags.push(Flag { name: "skip-placeholders", description: "no stand-ins for the images a pull without uploads leaves out", boolean: true })
+            flags.push(Flag { name: "skip-pseudonymize", description: "pull only; transfer real personal data, after a typed confirmation in a terminal", boolean: true })
+            flags.push(Flag { name: "allow-pseudonymized-push", description: "push only; overwrite the target although the local database holds pseudonyms", boolean: true })
+            flags.push(Flag { name: "local-admin", description: "pull only; administrator to create in a pseudonymized copy as login:password, or none" })
+            flags.push(Flag { name: "db-reset", description: "tables to remove after the import when the dump does not contain them: database, installation, or none" })
+            if command == "clone" {
+                flags.push(Flag { name: "db-host", description: "clone target DB host" })
+                flags.push(Flag { name: "db-name", description: "clone target DB name" })
+                flags.push(Flag { name: "db-user", description: "clone target DB user" })
+                flags.push(Flag { name: "db-password", description: "clone target DB password" })
+                flags.push(Flag { name: "db-prefix", description: "rename cloned tables to this prefix (default: keep the source prefix)" })
+                flags.push(Flag { name: "clean-target", description: "remove pre-existing target files before syncing (rsync --delete or scp/tar target cleanup)", boolean: true })
+            }
+        }
+        _ => {
+            flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
+            flags.push(Flag { name: "config-file", description: "YAML config file path" })
+            flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })
+        }
+    }
+    flags
+}

@@ -1,0 +1,67 @@
+namespace bridge
+
+// Never allocate a replacement buffer for an unchanged settings value.
+// Every edit is a byte range in the original SQL cell, not a decoded index.
+priv struct ValueEdits {
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    copied: u64 = 0
+}
+
+priv fn begin_value_edit(mut edits: ValueEdits, data: [u8], start: u64, end: u64) {
+    if edits.copied == 0 { edits.out.reserve(std.num.min(data.len(), 256) + 32) }
+    edits.out.push_bytes(data[edits.copied..start])
+    edits.copied = end
+}
+
+priv fn finish_value_edits(move edits: ValueEdits, data: [u8]) -> Option<Vec<u8>> {
+    if edits.copied == 0 { return .None }
+    edits.out.push_bytes(data[edits.copied..data.len()])
+    .Some(std.bytes.Bytes.into_vec(move edits.out))
+}
+
+priv fn structured_key(data: [u8], ids: Identities, names: Names, keep: Set<str>, mut stats: ScanStats) -> Option<Vec<u8>> {
+    redact_text(data, ids, names, keep, ScanOptions { emails_only: true }, mut stats)
+}
+
+priv fn structured_value(class: PIIClass, data: [u8], ids: Identities, names: Names, keep: Set<str>,
+    opts: ScanOptions, mut stats: ScanStats, depth: u64) -> Option<Vec<u8>> {
+    if !opts.emails_only {
+        if redact_class(class, data, ids, keep) is .Some(replacement) {
+            stats.other += 1
+            if std.bytes.eq(data, replacement) { return .None }
+            return .Some(std.slice.to_vec(replacement))
+        }
+    }
+    if class == .Version && !opts.skip_numbers {
+        let version = ScanOptions { emails_only: opts.emails_only, skip_numbers: true, row: opts.row.clone() }
+        return scan_value(data, ids, names, keep, version, mut stats, depth + 1)
+    }
+    scan_value(data, ids, names, keep, opts, mut stats, depth + 1)
+}
+
+// A cell can be a serialized object containing JSON containing serialized
+// strings. Bound these rescans separately from a container's own nesting.
+priv fn scan_value(text: [u8], ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions,
+    mut stats: ScanStats, depth: u64) -> Option<Vec<u8>> {
+    if text.len() < 3 { return .None }
+    if depth < 8 {
+        let serialized = (text[0] is 'a' | 'O' | 's' | 'C') && text[1] == ':' && scan_digit(text[2])
+        let json = (text[0] is '{' | '[') && (text[text.len() - 1] is '}' | ']')
+        if serialized || json {
+            // A malformed structure falls back to the text scanner. Discard
+            // any speculative edits and counts made before the parse failed.
+            let counts = ScanStats {}
+            try {
+                let changed = if serialized {
+                    scan_serialized(text, ids, names, keep, opts, mut counts, depth)?
+                } else {
+                    scan_json(text, ids, names, keep, opts, mut counts, depth)?
+                }
+                stats.emails += counts.emails
+                stats.other += counts.other
+                return changed
+            } catch { std.Malformed { .. } => return redact_text(text, ids, names, keep, opts, mut stats) }
+        }
+    }
+    redact_text(text, ids, names, keep, opts, mut stats)
+}

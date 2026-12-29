@@ -1,0 +1,69 @@
+namespace bridge
+
+// Normalize whitespace and truncate by Unicode scalar, never by byte.
+priv fn media_title_text(title: str) -> Vec<u32> {
+    let chars: Vec<u32> = []
+    let space = false
+    for (offset, ch) in std.text.char_indices(title) {
+        if std.text.is_whitespace(ch) {
+            space = !chars.is_empty()
+            continue
+        }
+        if space { chars.push(32); space = false }
+        chars.push(std.text.scalar_at(title, offset))
+        if chars.len() > 40 {
+            chars.truncate(39)
+            if chars[38] == 32 { chars.truncate(38) }
+            chars.push(8230)
+            break
+        }
+    }
+    chars
+}
+
+// The sorted index maps each scalar to its advance and byte range in
+// the compressed atlas. Entry zero is the font's missing-glyph fallback.
+priv fn media_glyph(index: [u8], ch: u32) -> u64 {
+    let low: u64 = 0
+    let high = index.len() / 16
+    while low < high {
+        let mid = low + (high - low) / 2
+        let key = std.bytes.load_u32_le(index, mid * 16)
+        if key == ch { return mid * 16 }
+        if key < ch { low = mid + 1 } else { high = mid }
+    }
+    0
+}
+
+priv fn media_title(title: str) -> Option<image.Image> {
+    let chars = media_title_text(title)
+    if chars.is_empty() { return .None }
+    let index = std.enc.base64_decode_vec(MEDIA_FONT_INDEX, .Standard) ?? []
+    let data = std.enc.base64_decode_vec(MEDIA_FONT_DATA[MEDIA_FONT_PREFIX..MEDIA_FONT_DATA.len()], .Standard) ?? []
+    if index.len() < 16 || data.is_empty() { return .None }
+    let glyphs: Vec<(u64, u64, u64)> = []
+    let width: u64 = 0
+    for ch in chars {
+        let i = media_glyph(index, ch)
+        let advance = std.bytes.load_u32_le(index, i + 4).to_u64()
+        let from = std.bytes.load_u32_le(index, i + 8).to_u64()
+        let end = std.bytes.load_u32_le(index, i + 12).to_u64()
+        glyphs.push((advance, from, end))
+        width += advance
+    }
+    let h = MEDIA_FONT_HEIGHT
+    let pixels: Vec<u8> = std.Vec.filled(width * h * 4, 255)
+    let x: u64 = 0
+    for item in glyphs {
+        let (w, start, end) = item
+        let mask = std.compress.deflate.inflate_raw(data[start..end], w * h) ?? []
+        if mask.len() != w * h { return .None }
+        for y in 0..h {
+            for dx in 0..w {
+                pixels[((y * width + x + dx) * 4) + 3] = mask[y * w + dx]
+            }
+        }
+        x += w
+    }
+    .Some(image.Image { w: width.to_u32(), h: h.to_u32(), pixels })
+}

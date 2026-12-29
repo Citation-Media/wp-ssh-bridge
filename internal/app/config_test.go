@@ -595,3 +595,40 @@ func TestDBResetConfigLayers(t *testing.T) {
 		t.Fatalf("invalid value error = %v", err)
 	}
 }
+
+func TestProjectEditsDoNotPersistEnvironmentCredentials(t *testing.T) {
+	t.Setenv("WP_SSH_CLONE_DB_PASSWORD", "synthetic-override")
+	t.Setenv("WP_SSH_LOCAL_ADMIN", "developer:synthetic-override")
+	t.Setenv("WP_SSH_ALLOW_PSEUDONYMIZED_PUSH", "true")
+	t.Setenv("WP_SSH_SKIP_PSEUDONYMIZE", "true")
+	t.Setenv("WP_SSH_CONFIG_FILE", "")
+	for _, args := range [][]string{
+		{"init", "--silent", "--integration", "standalone"},
+		{"domains", "add", "--integration", "standalone", "--old", "source.test", "--new", "local.test"},
+	} {
+		for _, existing := range []bool{false, true} {
+			a := newApp(strings.NewReader(""), io.Discard, io.Discard)
+			a.WorkDir = t.TempDir()
+			path := filepath.Join(a.WorkDir, ".wp-ssh.yaml")
+			before := Config{}
+			if existing {
+				before.CloneDBPassword = "synthetic-file"
+				before.LocalAdmin = "none"
+				if err := writeConfigFile(path, before, Config{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.run(args); err != nil {
+				t.Fatal(err)
+			}
+			after, err := readConfigFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.CloneDBPassword != before.CloneDBPassword || after.LocalAdmin != before.LocalAdmin ||
+				after.SkipPseudonymize || after.AllowPseudonymizedPush {
+				t.Fatalf("%s changed saved credentials (existing file: %t)", args[0], existing)
+			}
+		}
+	}
+}

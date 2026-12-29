@@ -1,0 +1,429 @@
+namespace bridge
+
+pub struct ConfigError { pub message: str }
+@derive(std.Json)
+pub struct Config {
+    pub values: Map<str, str>
+    pub pull: Vec<DomainReplacement> = []
+    pub push: Vec<DomainReplacement> = []
+    pub rules: Vec<PseudonymizeRule> = []
+}
+@derive(Eq, std.Json)
+pub struct DomainReplacement { pub old: str = "", pub new: str = "" }
+@derive(std.Json)
+pub struct PseudonymizeRule {
+    pub table: str = ""
+    pub columns: str = ""
+    pub user_column: str = ""
+    pub drop: bool = false
+}
+
+// Only the keys in this table can reach the config file. Order matters for
+// stable, reviewable diffs, and for applying destination overrides before
+// any explicit split address in the same environment.
+priv const CONFIG_KEYS: [str; 38] = [
+    "provider",
+    "pull_destination", "pull_user", "pull_host", "pull_port",
+    "pull_remote_path", "pull_remote_tmp_dir",
+    "push_destination", "push_user", "push_host", "push_port",
+    "push_remote_path", "push_remote_tmp_dir", "push_url",
+    "local_wp_path", "clone_images", "plugin_remove_file", "local_url", "integration",
+    "pull_domain_replacements", "push_domain_replacements",
+    "skip_search_replace", "skip_cache_rebuild", "skip_placeholders", "db_reset",
+    "clone_db_host", "clone_db_name", "clone_db_user", "clone_db_password", "clone_db_prefix",
+    "skip_pseudonymize", "pseudonymize_email_domain", "pseudonymize_keep_user_ids",
+    "pseudonymize_keep_fields", "pseudonymize_keep_text", "pseudonymize_rules",
+    "allow_pseudonymized_push", "local_admin",
+]
+
+pub fn default_config() -> Config {
+    let cfg = Config { values: Map.new() }
+    cfg.values.insert("provider", "wp-ssh")
+    cfg.values.insert("pull_remote_tmp_dir", "/tmp")
+    cfg.values.insert("push_remote_tmp_dir", "/tmp")
+    cfg
+}
+
+pub fn value(cfg: Config, key: str) -> str {
+    cfg.values.get(key) ?? ""
+}
+
+priv fn config_bool(key: str) -> bool {
+    key is "clone_images" | "skip_search_replace" | "skip_cache_rebuild" |
+        "skip_placeholders" | "skip_pseudonymize" | "allow_pseudonymized_push"
+}
+
+priv fn bool_text(raw: str) -> str {
+    if std.text.ascii_lower_str(trim_space(raw)) is "1" | "true" | "yes" | "on" { "true" } else { "false" }
+}
+
+pub fn apply_env(mut cfg: Config) needs { std.sys.Env } {
+    for key in CONFIG_KEYS {
+        let name = match key {
+            "pull_domain_replacements" | "push_domain_replacements" | "pseudonymize_rules" | "integration" => continue,
+            "skip_search_replace" => {
+                if std.sys.Env.var("WP_SSH_PUSH_SKIP_SEARCH_REPLACE").is_some() {
+                    "PUSH_SKIP_SEARCH_REPLACE"
+                } else {
+                    "PULL_SKIP_SEARCH_REPLACE"
+                }
+            },
+            "plugin_remove_file" => "PULL_PLUGIN_REMOVE_FILE",
+            "local_url" => "PULL_LOCAL_URL",
+            "clone_images" => "PULL_CLONE_IMAGES",
+            "local_wp_path" => {
+                if std.sys.Env.var_non_empty("WP_SSH_LOCAL_WP_PATH").is_some() {
+                    "LOCAL_WP_PATH"
+                } else {
+                    "PULL_LOCAL_WP_PATH"
+                }
+            },
+            _ => std.text.ascii_upper_str(key),
+        }
+        let .Some(raw) = std.sys.Env.var("WP_SSH_$name") else { continue }
+        if config_bool(key) {
+            cfg.values.insert(key.clone(), bool_text(raw))
+        } else if !raw.is_empty() {
+            if key is "pull_destination" | "push_destination" {
+                let prefix = key[0..4]
+                let _ = cfg.values.remove("${prefix}_user")
+                let _ = cfg.values.remove("${prefix}_host")
+                let _ = cfg.values.remove("${prefix}_port")
+            }
+            cfg.values.insert(key.clone(), move raw)
+        }
+    }
+}
+
+pub fn domain_list(cfg: Config) -> str {
+    let out = ""
+    append_domain_list(mut out, "pull_domain_replacements", cfg.pull)
+    append_domain_list(mut out, "push_domain_replacements", cfg.push)
+    out
+}
+
+priv fn append_domain_list(mut out: str, label: str, pairs: Vec<DomainReplacement>) {
+    out.push("$label:\n")
+    if pairs.is_empty() { out.push("  (none)\n") }
+    for pair in pairs { out.push("  ${pair.old} -> ${pair.new}\n") }
+}
+
+priv fn insert_domain(mut pairs: Vec<DomainReplacement>, old: str, new: str) {
+    let pair = DomainReplacement { old: old.clone(), new: new.clone() }
+    if !pairs.contains(pair) { pairs.push(move pair) }
+}
+
+priv fn validate_pair(old: str, new: str) fails { ConfigError } {
+    let source = trim_space(old)
+    let target = trim_space(new)
+    if source.is_empty() || target.is_empty() {
+        fail ConfigError { message: "--old and --new are required" }
+    }
+    if source.contains("\n") || source.contains("\r") || target.contains("\n") || target.contains("\r") {
+        fail ConfigError { message: "domain replacement values must not contain newlines" }
+    }
+}
+
+pub fn add_domain(mut cfg: Config, old: str, new: str, direction: str) fails { ConfigError } {
+    validate_pair(old, new)?
+    let source = trim_space(old)
+    let target = trim_space(new)
+    match direction {
+        "pull" => insert_domain(mut cfg.pull, source, target),
+        "push" => insert_domain(mut cfg.push, source, target),
+        "both" => {
+            insert_domain(mut cfg.pull, source, target)
+            insert_domain(mut cfg.push, target, source)
+        },
+        _ => fail ConfigError { message: "--direction must be pull, push, or both" },
+    }
+}
+
+// The project format is deliberately narrower than YAML. In particular,
+// only a leading '#' on a top-level value is a comment, and a quoted value
+// follows Go string literal escaping. Unrecognized quotes remain literal.
+pub fn parse_config(text: str, path: str) -> Config fails { ConfigError } {
+    let cfg = default_config()
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = trim_space(lines[i])
+        i += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        if lines[i - 1].starts_with(" ") {
+            fail ConfigError { message: "unexpected nested config line in $path: $line" }
+        }
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { fail ConfigError { message: "invalid config line in $path: $line" } }
+        let key = trim_space(line[0..colon])
+        if key is "domain_replacements" | "pull_domain_replacements" | "push_domain_replacements" | "pseudonymize_rules" {
+            i = parse_items(mut cfg, key, lines, i, path)?
+            continue
+        }
+        if !is_config_key(key) { fail ConfigError { message: "unknown config key ${quote_yaml(key)} in $path" } }
+        let raw = trim_space(line[colon + 1..line.len()])
+        let field = if raw.starts_with("#") { "" } else { config_scalar(raw) }
+        let normalized = if config_bool(key) {
+            bool_text(field)
+        } else if field.is_empty() && key == "provider" {
+            "wp-ssh"
+        } else if field.is_empty() && key.ends_with("_remote_tmp_dir") {
+            "/tmp"
+        } else {
+            field
+        }
+        cfg.values.insert(move key, move normalized)
+    }
+    cfg
+}
+
+priv fn is_config_key(key: str) -> bool {
+    for name in CONFIG_KEYS {
+        if key == name { return true }
+    }
+    false
+}
+
+priv fn parse_items(mut cfg: Config, key: str, lines: Vec<str>, start: u64, path: str) -> u64 fails { ConfigError } {
+    let rules = key == "pseudonymize_rules"
+    let label = if rules { "pseudonymize_rules" } else { "domain_replacements" }
+    let domain = DomainReplacement {}
+    let rule = PseudonymizeRule {}
+    let seen = false
+    match key {
+        "pseudonymize_rules" => cfg.rules.clear(),
+        "push_domain_replacements" => cfg.push.clear(),
+        _ => cfg.pull.clear(),
+    }
+    let i = start
+    while i < lines.len() {
+        let line = trim_space(lines[i])
+        if line.is_empty() || line.starts_with("#") {
+            i += 1
+            continue
+        }
+        if !lines[i].starts_with(" ") { break }
+        i += 1
+        let item = line.starts_with("-")
+        let rest = if item { trim_space(line[1..line.len()]) } else { line.clone() }
+        if item {
+            if seen {
+                if rules { cfg.rules.push(move rule) }
+                else { append_replacement(mut cfg, key, move domain, path)? }
+                rule = PseudonymizeRule {}
+                domain = DomainReplacement {}
+            }
+            seen = true
+            if rest.is_empty() { continue }
+        }
+        let colon = rest.find(":") ?? rest.len()
+        if !seen || colon == rest.len() {
+            let bad = if rules { rest } else { line }
+            fail ConfigError { message: "invalid $label line in $path: $bad" }
+        }
+        let name = trim_space(rest[0..colon])
+        let field = config_scalar(trim_space(rest[colon + 1..rest.len()]))
+        if rules {
+            match name {
+                "table" => rule.table = field,
+                "columns" => rule.columns = field,
+                "user_column" => rule.user_column = field,
+                "drop" => rule.drop = bool_text(field) == "true",
+                _ => fail ConfigError { message: "unknown pseudonymize_rules key ${quote_yaml(name)} in $path" },
+            }
+        } else if name == "old" {
+            domain.old = field
+        } else if name == "new" {
+            domain.new = field
+        }
+    }
+    if seen {
+        if rules { cfg.rules.push(move rule) }
+        else { append_replacement(mut cfg, key, move domain, path)? }
+    }
+    i
+}
+
+priv fn append_replacement(mut cfg: Config, key: str, move pair: DomainReplacement, path: str) fails { ConfigError } {
+    if pair.old.is_empty() || pair.new.is_empty() {
+        fail ConfigError { message: "domain_replacements entries in $path require old and new values" }
+    }
+    if key == "push_domain_replacements" { cfg.push.push(move pair) }
+    else { cfg.pull.push(move pair) }
+}
+
+pub fn config_yaml(cfg: Config, defaults: Config) -> str {
+    let out = "# wp-ssh-bridge project config. Generated by `wp-ssh-bridge init`.\n"
+    for key in CONFIG_KEYS {
+        match key {
+            "pull_domain_replacements" => write_domains(mut out, key, cfg.pull),
+            "push_domain_replacements" => write_domains(mut out, key, cfg.push),
+            "pseudonymize_rules" => write_rules(mut out, cfg.rules),
+            _ => {
+                let field = value(cfg, key)
+                let base = value(defaults, key)
+                if config_bool(key) {
+                    let enabled = field == "true"
+                    if enabled != (base == "true") { out.push("$key: $enabled\n") }
+                } else if !field.is_empty() && field != base {
+                    out.push("$key: ${quote_yaml(field)}\n")
+                }
+            },
+        }
+    }
+    out
+}
+
+priv fn write_domains(mut out: str, key: str, pairs: Vec<DomainReplacement>) {
+    if pairs.is_empty() { return }
+    out.push("$key:\n")
+    for pair in pairs {
+        if !pair.old.is_empty() && !pair.new.is_empty() {
+            out.push("  - old: ${quote_yaml(pair.old)}\n    new: ${quote_yaml(pair.new)}\n")
+        }
+    }
+}
+
+priv fn write_rules(mut out: str, rules: Vec<PseudonymizeRule>) {
+    if rules.is_empty() { return }
+    out.push("pseudonymize_rules:\n")
+    for rule in rules {
+        out.push("  - table: ${quote_yaml(rule.table)}\n")
+        if rule.drop { out.push("    drop: true\n") }
+        if !rule.columns.is_empty() { out.push("    columns: ${quote_yaml(rule.columns)}\n") }
+        if !rule.user_column.is_empty() { out.push("    user_column: ${quote_yaml(rule.user_column)}\n") }
+    }
+}
+
+pub fn quote_yaml(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            7 => out.push("\\a"),
+            8 => out.push("\\b"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            11 => out.push("\\v"),
+            12 => out.push("\\f"),
+            13 => out.push("\\r"),
+            _ if c < 32 || c == 127 => {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, c.to_u64(), 2)
+            },
+            _ if c >= 128 && (c <= 160 || c == 173 || std.text.is_whitespace(c) ||
+                 (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+                 (c >= 0x2060 && c <= 0x206f) || (c >= 0xe000 && c <= 0xf8ff) ||
+                 (c >= 0xfdd0 && c <= 0xfdef) || c == 0xfeff || c == 0xfffe || c == 0xffff) => {
+                out.push("\\u")
+                std.text.push_hex_u64(mut out, c.to_u64(), 4)
+            },
+            _ if c >= 0xf0000 || (c & 0xffff) >= 0xfffe => {
+                out.push("\\U")
+                std.text.push_hex_u64(mut out, c.to_u64(), 8)
+            },
+            _ => std.text.push_scalar(mut out, c),
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn config_scalar(raw: str) -> str {
+    if raw.len() < 2 { return raw.clone() }
+    let quote = raw.byte(0)
+    let end = raw.len() - 1
+    if !(quote is '"' | 39 | 96) || raw.byte(end) != quote { return raw.clone() }
+    let body = raw[1..end].clone()
+    if quote == 96 {
+        if body.contains("`") { return raw.clone() }
+        return body.replace("\r", "")
+    }
+    if body.contains("\n") { return raw.clone() }
+    let result = if body.contains("\\") {
+        config_unescape(body, quote) ?? raw.clone()
+    } else {
+        if (quote == 39 && body.contains("'")) || (quote == '"' && body.contains("\"")) {
+            return raw.clone()
+        }
+        body
+    }
+    if quote == 39 && std.text.char_count(result) > 1 { return raw.clone() }
+    result
+}
+
+priv fn config_unescape(s: str, quote: u8) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == quote { fail std.Malformed { at: i } }
+        if c != '\\' {
+            out.push_byte(c)
+            continue
+        }
+        if i == s.len() { fail std.Malformed { at: i } }
+        let escape = s.byte(i)
+        i += 1
+        match escape {
+            'a' => out.push_byte(7),
+            'b' => out.push_byte(8),
+            't' => out.push_byte(9),
+            'n' => out.push_byte(10),
+            'v' => out.push_byte(11),
+            'f' => out.push_byte(12),
+            'r' => out.push_byte(13),
+            'x' | 'u' | 'U' => {
+                let digits: u64 = if escape == 'x' { 2 } else if escape == 'u' { 4 } else { 8 }
+                if digits > s.len() - i { fail std.Malformed { at: i } }
+                let cp: u32 = 0
+                for j in i..i + digits {
+                    let .Some(n) = std.enc.hex_nibble(s.byte(j)) else { fail std.Malformed { at: i } }
+                    cp = cp * 16 + n.to_u32()
+                }
+                i += digits
+                if escape == 'x' {
+                    out.push_byte(cp.to_u8())
+                } else {
+                    if std.text.Char.check(cp).is_none() { fail std.Malformed { at: i } }
+                    let _ = out.push_scalar(cp)
+                }
+            },
+            _ if escape >= '0' && escape <= '7' => {
+                if s.len() - i < 2 { fail std.Malformed { at: i } }
+                let octal: u32 = (escape - '0').to_u32()
+                for j in i..i + 2 {
+                    let ch = s.byte(j)
+                    if ch < '0' || ch > '7' { fail std.Malformed { at: i } }
+                    octal = octal * 8 + (ch - '0').to_u32()
+                }
+                if octal > 255 { fail std.Malformed { at: i } }
+                out.push_byte(octal.to_u8())
+                i += 2
+            },
+            _ if escape == '\\' || escape == quote => out.push_byte(escape),
+            _ => fail std.Malformed { at: i },
+        }
+    }
+    out.to_str()?
+}
+
+// Config and destination parsing follow Unicode White_Space, including
+// nonbreaking spaces copied from a hosting dashboard.
+priv fn trim_space(s: str) -> str {
+    let first: u64 = 0
+    let last = s.len()
+    while first < last {
+        let c = std.text.decode_char(s, first)
+        if !std.text.is_whitespace(c.c) { break }
+        first += c.len
+    }
+    while last > first {
+        let i = std.text.char_start_before(s, last)
+        if !std.text.is_whitespace(std.text.decode_char(s, i).c) { break }
+        last = i
+    }
+    s[first..last].clone()
+}

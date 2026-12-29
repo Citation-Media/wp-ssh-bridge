@@ -1,0 +1,193 @@
+namespace bridge
+
+// Read PHP as text, never execute it. Positions are byte offsets. Only slice
+// at ASCII delimiters or the end of the input, including for non-ASCII salts.
+priv fn php_byte(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+
+priv fn php_at(s: str, i: u64, token: str) -> bool {
+    if i > s.len() || token.len() > s.len() - i { return false }
+    for j in 0..token.len() {
+        if s.byte(i+j) != token.byte(j) { return false }
+    }
+    true
+}
+
+priv fn php_space(c: u8) -> bool { c is ' ' | '\t' | '\n' | '\r' | 12 }
+
+priv fn php_skip(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && php_space(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn php_indent(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) is ' ' | '\t' { i += 1 }
+    i
+}
+
+priv fn php_eol(s: str, at: u64) -> u64 {
+    let i = php_indent(s, at)
+    if php_byte(s, i) == '\r' { i += 1 }
+    if php_byte(s, i) == '\n' { i += 1 }
+    i
+}
+
+priv fn php_word(c: u8) -> bool { c == '_' || std.text.is_ascii_alnum(c) }
+
+priv fn php_name_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && php_word(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn php_quote(c: u8) -> bool { c == 39 || c == '"' }
+
+priv fn php_heredoc(s: str, start: u64) -> u64 {
+    let i = php_indent(s, start + 3)
+    if php_quote(php_byte(s, i)) { i += 1 }
+    let end = php_name_end(s, i)
+    if i == end || std.text.is_ascii_digit(s.byte(i)) { return start }
+    let label = s[i..end]
+    i = end
+    if php_quote(php_byte(s, i)) { i += 1 }
+    if php_byte(s, i) == '\r' { i += 1 }
+    if php_byte(s, i) != '\n' { return start }
+    while i < s.len() {
+        i = php_indent(s, i + 1)
+        if php_at(s, i, label) && !php_word(php_byte(s, i + label.len())) { return i + label.len() }
+        i = s.find_from("\n", i) ?? s.len()
+    }
+    s.len()
+}
+
+// Return the first byte past a quoted string, comment or heredoc. Starting
+// inside a string would mistake its punctuation for the end of a statement.
+priv fn php_token(s: str, i: u64) -> (u64, bool) {
+    let c = s.byte(i)
+    if php_quote(c) {
+        let j = i + 1
+        while j < s.len() {
+            if s.byte(j) == c { return (j + 1, false) }
+            if s.byte(j) == '\\' { j += 1 }
+            j += 1
+        }
+        return (s.len(), false)
+    }
+    if php_at(s, i, "//") || (c == '#' && !php_at(s, i, "#[")) {
+        return (s.find_from("\n", i) ?? s.len(), true)
+    }
+    if php_at(s, i, "/*") {
+        let end = s.find_from("*/", i + 2) ?? s.len()
+        return (if end == s.len() { end } else { end + 2 }, true)
+    }
+    if php_at(s, i, "<<<") { return (php_heredoc(s, i), false) }
+    (i, false)
+}
+
+// Credentials inserted after a PHP closing tag would be served as text.
+// PHP permits closing tags inside single-line comments.
+priv fn php_close_tag(s: str) -> u64 {
+    if !s.contains("?>") { return s.len() }
+    let i: u64 = 0
+    while i < s.len() {
+        if php_at(s, i, "?>") { return i }
+        let (next, comment) = php_token(s, i)
+        if comment && !php_at(s, i, "/*") {
+            let pos = s[i..next].find("?>") ?? next
+            if pos < next - i { return i + pos }
+        }
+        i = if next > i { next } else { i + 1 }
+    }
+    i
+}
+
+priv fn php_value_end(s: str, start: u64, terminator: u8) -> u64 {
+    let depth: i64 = 0
+    let i = start
+    while i < s.len() {
+        let (next, _) = php_token(s, i)
+        if next > i { i = next; continue }
+        let c = s.byte(i)
+        if c == terminator && depth == 0 { return i }
+        if c is '(' | '[' { depth += 1 }
+        if c is ')' | ']' { depth -= 1 }
+        i += 1
+    }
+    i
+}
+
+@derive(Copy)
+priv enum PHPKind { Define, Constant, Environment }
+
+priv struct PHPHeader {
+    kind: PHPKind
+    name: str
+    start: u64
+    quote: u64 = 0
+}
+
+// Parse only the literal names of define(), const and putenv(). An
+// unrecognized expression is left available for nested token scanning.
+priv fn php_header(s: str, at: u64) -> Option<PHPHeader> {
+    let kind = match s.byte(at) {
+        'd' | 'D' => PHPKind.Define,
+        'c' | 'C' => PHPKind.Constant,
+        'p' | 'P' => PHPKind.Environment,
+        _ => return .None,
+    }
+    if at > 0 && (php_word(s.byte(at - 1)) || s.byte(at - 1) == '$') { return .None }
+    let end = php_name_end(s, at)
+    let keyword = std.text.ascii_lower_str(s[at..end].clone())
+    let i = php_skip(s, end)
+    if kind is .Constant {
+        if keyword != "const" || i == end { return .None }
+        let last = php_name_end(s, i)
+        let eq = php_skip(s, last)
+        if last == i || php_byte(s, eq) != '=' { return .None }
+        return .Some(PHPHeader { kind, name: s[i..last].clone(), start: eq + 1 })
+    }
+    if !(keyword is "define" | "putenv") || php_byte(s, i) != '(' { return .None }
+    let quote = php_skip(s, i + 1)
+    if !php_quote(php_byte(s, quote)) { return .None }
+    i = quote + 1
+    let last = php_name_end(s, i)
+    if last == i { return .None }
+    let name = s[i..last].clone()
+    if kind is .Environment {
+        if php_byte(s, last) != '=' { return .None }
+        return .Some(PHPHeader { kind, name, start: last + 1, quote })
+    }
+    if !php_quote(php_byte(s, last)) { return .None }
+    let comma = php_skip(s, last + 1)
+    if php_byte(s, comma) != ',' { return .None }
+    .Some(PHPHeader { kind, name, start: comma + 1 })
+}
+
+priv fn php_statement_end(s: str, header: PHPHeader) -> (u64, u64) {
+    if header.kind is .Constant {
+        let end = php_value_end(s, header.start, ';')
+        return (end, if end < s.len() { end + 1 } else { end })
+    }
+    let end = php_value_end(s, header.start, ')')
+    let after = php_indent(s, end + 1)
+    (end, if php_byte(s, after) == ';' { after + 1 } else { end })
+}
+
+priv struct PHPEdits {
+    out: str = ""
+    last: u64 = 0
+}
+
+priv fn php_edit(mut edits: PHPEdits, s: str, start: u64, end: u64, value: str) {
+    edits.out.push(s[edits.last..start])
+    edits.out.push(value)
+    edits.last = end
+}
+
+priv fn php_finish(move edits: PHPEdits, s: str) -> str {
+    edits.out.push(s[edits.last..s.len()])
+    move edits.out
+}

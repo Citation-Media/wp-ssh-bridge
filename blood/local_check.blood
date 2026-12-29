@@ -1,0 +1,111 @@
+namespace bridge
+
+priv fn wp_env_check(s: Session) needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let runtime = s.local.runtime
+    if !runtime.is_empty() && runtime != "docker" {
+        fail HostError { message: "wp-env is using the ${quoted(runtime)} runtime, which does not support `wp-env run`; restart with the Docker runtime using wp-env start --runtime=docker" }
+    }
+    if s.local.status != "running" {
+        let state = if s.local.status.is_empty() { "not running" } else { s.local.status.clone() }
+        fail HostError { message: "wp-env environment is ${quoted(state)}; start it with wp-env start" }
+    }
+    let tree = s.local.tree
+    if tree.is_empty() {
+        fail HostError { message: "wp-env did not report an install path; start the environment with wp-env start" }
+    }
+    let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(tree))
+    if !(stat is .Ok(std.sys.Stat { kind: .Dir, .. })) {
+        fail HostError { message: "wp-env reported WordPress at $tree, but that directory is not readable; run wp-env start to create it" }
+    }
+    let path = local_root(s)
+    if container_path(s, path).is_none() {
+        fail HostError { message: "local WordPress path $path is outside the wp-env tree at $tree, so files and WP-CLI would target different installs; clear local_wp_path to use the wp-env root" }
+    }
+}
+
+priv fn check_local_read(path: str) needs { std.sys.Fs } fails { HostError } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => {
+            let err = local_io("stat", path, kind)
+            fail HostError { message: "push needs local WordPress files at $path: ${err.message}" }
+        }
+    }
+    if info.kind != .Dir { fail HostError { message: "push needs local WordPress path $path to be a directory" } }
+    if (try std.sys.Fs.list(path)).is_err() { fail HostError { message: "local WordPress files are not readable at $path" } }
+}
+
+priv fn writable_probe(path: str) -> bool needs { std.sys.Fs } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("write-test")
+    let probe = std.path.join(path, ".wp-ssh-bridge-write-test-$pid-$nonce")
+    if (try std.sys.Fs.create_dir_mode(probe, 448)).is_err() { return false }
+    (try std.sys.Fs.remove(probe)).is_ok()
+}
+
+priv fn local_permission_error(path: str, dest: str, detail: str) -> HostError {
+    let quoted = "'${dest.replace("'", "'\\''")}'"
+    HostError { message: "local WordPress files are not writable at $path: $detail. Fix ownership or permissions for $dest, then run the pull again; for WSL/Linux use: sudo chown -R $$(id -u):$$(id -g) $quoted && chmod -R u+rwX $quoted" }
+}
+
+// Check real directory creation and removal, not just permission bits.
+// Ignore symlinks, including links leading back up the tree.
+priv fn check_local_write(dest: str) needs { std.sys.Fs, NativeIO } fails { HostError } {
+    ensure_project_dir(dest) catch { ConfigError { message } => fail HostError { message } }
+    let pending: Vec<str> = [dest.clone()]
+    while !pending.is_empty() {
+        let path = pending.pop() catch { std.NotFound { .. } => break }
+        let info = std.sys.Fs.lstat(path) catch {
+            std.sys.IoError { kind, .. } => fail local_permission_error(path, dest, local_io("lstat", path, kind).message)
+        }
+        if info.kind == .Symlink { continue }
+        if info.kind != .Dir { fail HostError { message: "mkdir $path: not a directory" } }
+        if !writable_probe(path) {
+            file_mode(path, (info.mode.to_u32() & 511) | 448) catch {
+                HostError { message } => fail local_permission_error(path, dest, message)
+            }
+            if !writable_probe(path) { fail local_permission_error(path, dest, "permission denied") }
+        }
+        let entries = std.sys.Fs.list(path) catch {
+            std.sys.IoError { kind, .. } => fail local_permission_error(path, dest, local_io("open", path, kind).message)
+        }
+        for i in 0..entries.len() {
+            let entry = entries[entries.len()-i-1]
+            if entry.kind == .Dir { pending.push(std.path.join(path, entry.name)) }
+        }
+    }
+}
+
+priv fn local_check(s: Session, check: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    let (title, done) = match check {
+        "ssh" => ("Checking local ssh", "Local ssh available"),
+        "ddev" => ("Checking DDEV project", "DDEV project available"),
+        "wp-env" => ("Checking wp-env project", "wp-env project available"),
+        "readable" => ("Checking local WordPress files", "Local WordPress files readable"),
+        "writable" => ("Checking local WordPress write access", "Local WordPress files writable"),
+        "wp-cli" => ("Checking local WP-CLI compatibility", "Local WP-CLI compatibility verified"),
+        _ => fail HostError { message: "unknown local check ${quoted(check)}" },
+    }
+    try {
+        match check {
+            "ssh" => if !wp_program("ssh") {
+                fail HostError { message: "ssh is not on PATH. SSH is required to connect to the configured WordPress source or target" }
+            },
+            "ddev" => if !wp_program("ddev") { fail HostError { message: "ddev is not on PATH" } },
+            "wp-env" => wp_env_check(s)?,
+            "readable" => check_local_read(local_root(s))?,
+            "writable" => {
+                let path = local_root(s)
+                if s.t.clone && s.t.clean { let _ = clean_destination(path)? }
+                check_local_write(path)?
+            },
+            _ => ensure_local_cli(s)?,
+        }
+    } catch {
+        HostError { message } => {
+            ui("error", "$title failed: $message")
+            if check == "wp-cli" { fail HostError { message: "fatal: local WP-CLI is not available or cannot run: $message" } }
+            fail HostError { message }
+        }
+    }
+    ui("success", done)
+}

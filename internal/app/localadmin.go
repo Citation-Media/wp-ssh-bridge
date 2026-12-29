@@ -22,7 +22,13 @@ const (
 	lockedPassword = "!pseudonymized"
 )
 
-var validLocalAdminLogin = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,59}$`)
+var localAdminName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
+
+func validLocalAdminLogin(login string) bool {
+	// The allowed characters are ASCII. Checking the byte length separately
+	// avoids expanding 59 optional character classes at process startup.
+	return len(login) <= 60 && localAdminName.MatchString(login)
+}
 
 // localAdminCredentials splits local_admin; an empty login means no account is wanted.
 func (cfg Config) localAdminCredentials() (login string, password string, err error) {
@@ -31,7 +37,7 @@ func (cfg Config) localAdminCredentials() (login string, password string, err er
 	}
 	login, password, ok := strings.Cut(cfg.LocalAdmin, ":")
 	// The value may hold a password, so the message does not repeat it.
-	if !ok || !validLocalAdminLogin.MatchString(login) || password == "" || strings.ContainsAny(password, "\r\n") {
+	if !ok || !validLocalAdminLogin(login) || password == "" || strings.ContainsAny(password, "\r\n") {
 		return "", "", errors.New("local_admin must be login:password, for example admin:admin, or none; the login may contain letters, numbers, and _ . @ -")
 	}
 	return login, password, nil
@@ -131,7 +137,7 @@ func (a *App) lockLocalAdminInDump(ctx context.Context, root string, cfg Config,
 	if err != nil {
 		return fmt.Errorf("could not check whether the local database holds a local administrator, so the push stops: %w", err)
 	}
-	if !validLocalAdminLogin.MatchString(login) {
+	if !validLocalAdminLogin(login) {
 		return nil
 	}
 	prefix := a.localTablePrefix(ctx, root, cfg)

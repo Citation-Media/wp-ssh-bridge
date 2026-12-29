@@ -1,0 +1,99 @@
+namespace bridge
+
+priv fn last_prefix(output: str) -> str {
+    let line = trim_space(output)
+    if (try line.rfind("\n")) is .Ok(n) { line = trim_space(line[n + 1..line.len()]) }
+    if pseudonym_identifier(line) { line } else { "" }
+}
+
+// Only a single quoted literal settles this without invoking WP-CLI.
+// More than one assignment, or a computed value, needs a runtime probe.
+priv fn literal_prefix(php: str) -> str {
+    let answer = ""
+    for line in php.lines() {
+        let start = php_indent(line, 0)
+        if !php_at(line, start, "$$table_prefix") { continue }
+        let eq = php_skip(line, start + 13)
+        if php_byte(line, eq) != '=' { continue }
+        let quote = php_skip(line, eq + 1)
+        if !(php_byte(line, quote) is 39 | '"') { continue }
+        let end = php_name_end(line, quote + 1)
+        if end == quote + 1 || php_byte(line, end) != line.byte(quote) { continue }
+        if php_byte(line, php_skip(line, end + 1)) != ';' { continue }
+        if !answer.is_empty() { return "" }
+        answer = line[quote + 1..end].clone()
+    }
+    answer
+}
+
+priv fn clear_prefix() needs { Platform, std.sys.Fs } fails { HostError } {
+    let path = std.path.join(property("downloads")?, "db-prefix")
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { kind, .. } => fail HostError { message: "remove $path: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+}
+
+priv fn prefix_warning(reason: str, prefix: str) needs { Platform } fails { HostError } {
+    send("warning", "$reason; the pulled database uses table prefix $prefix, so set $$table_prefix = '$prefix'; where the local config defines it.")?
+}
+
+priv fn has_options(list: str, prefix: str) -> bool {
+    let want = "${std.text.lower(prefix)}options"
+    for row in list.lines() {
+        let table = trim_space(row)
+        let end = table.find("\t") ?? table.len()
+        if std.text.lower(table[0..end]) == want { return true }
+    }
+    false
+}
+
+priv fn align_prefix(t: Transfer, cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    let file = std.path.join(property("downloads")?, "db-prefix")
+    let raw = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { kind, .. } => fail HostError { message: "read $file: ${std.text.ascii_lower_str(kind.message())}" }
+        std.Malformed { .. } => return clear_prefix()?
+    }
+    clear_prefix()?
+    let prefix = last_prefix(raw)
+    if prefix.is_empty() || (t.clone && !value(cfg, "clone_db_prefix").is_empty()) { return }
+    let path = config_path()?
+    let contents = optional_php(path)? ?? ""
+    let literal = literal_prefix(contents)
+    if literal == prefix { return }
+    provide { WordPress.Live() } {
+        let local = last_prefix(WordPress.run(WPCommand {
+            side: "local", mode: "output", args: ["config", "get", "table_prefix"]
+        }) ?? "")
+        if local == prefix { return }
+        let tables = WordPress.run(WPCommand {
+            side: "local", mode: "output",
+            args: ["db", "query", "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'", "--skip-column-names"]
+        }) catch {
+            HostError { .. } => return prefix_warning("Could not list local database tables to check the table prefix", prefix)?
+        }
+        if !has_options(tables, prefix) {
+            return prefix_warning("The imported table ${prefix}options was not found", prefix)?
+        }
+        if !literal.is_empty() && !local.is_empty() && literal != local {
+            return prefix_warning("Another file overrides the $$table_prefix in $path", prefix)?
+        }
+        let (updated, replaced) = replace_wp_prefix(contents, prefix)
+        if !replaced { return prefix_warning("$path has no $$table_prefix assignment", prefix)? }
+        let old = if local.is_empty() { "unknown" } else { local }
+        save_php(path, updated, ConfigStep { title: "Updating local table prefix: $old -> $prefix", done: "Local table prefix set to $prefix" })?
+    }
+}
+
+test "literal prefix fast path requires exactly one assignment" {
+    let line = "  $$table_prefix = 'mixed_2_';\n"
+    assert literal_prefix(line) == "mixed_2_"
+    assert literal_prefix("$line$line") == ""
+    assert literal_prefix("$$table_prefix = getenv('PREFIX');") == ""
+    assert literal_prefix("$$table_prefix = 'bad-name';") == ""
+    assert last_prefix("notice\n safe_1\r\n") == "safe_1"
+    assert last_prefix("good_\ninvalid string") == ""
+    assert has_options("WP_OPTIONS\tBASE TABLE\n", "wp_")
+    assert !has_options("other_wp_options\tBASE TABLE\n", "wp_")
+}

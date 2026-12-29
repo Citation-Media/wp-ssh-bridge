@@ -87,6 +87,16 @@ func loadStandaloneConfig(root string) (Config, error) {
 }
 
 func loadConfigPath(path string) (Config, error) {
+	return loadConfigWithEnv(path, false)
+}
+
+// loadConfigForEdit keeps environment credentials out of project files.
+// Preserve existing file values even when the process has overrides.
+func loadConfigForEdit(rt runtimeContext, explicitPath string) (Config, error) {
+	return loadConfigWithEnv(configPathForRuntime(rt, explicitPath), true)
+}
+
+func loadConfigWithEnv(path string, editing bool) (Config, error) {
 	cfg := defaultConfig()
 	if _, err := os.Stat(path); err == nil {
 		loaded, err := readConfigFile(path)
@@ -98,7 +108,11 @@ func loadConfigPath(path string) (Config, error) {
 		return cfg, err
 	}
 
+	saved := cfg
 	cfg.applyEnv(os.Environ())
+	if editing {
+		cfg.restorePrivateSettings(saved)
+	}
 	return cfg, nil
 }
 

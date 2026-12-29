@@ -36,7 +36,8 @@ This repository is a monorepo:
 
 | Part | Location |
 | --- | --- |
-| Go CLI | `cmd/`, `internal/`, `go.mod` at the root |
+| Go CLI | `cmd/wp-ssh-bridge/`, `internal/`, `go.mod` at the root |
+| Standalone Blood CLI | [`blood/`](blood/README.md) |
 | Documentation pages | [`docs/`](docs/) |
 | Documentation site (Blume) | [`packages/documentation/`](packages/documentation/) |
 | npm wrapper | [`packages/npm/`](packages/npm/) |
@@ -48,6 +49,8 @@ This repository is a monorepo:
 go test ./...
 go build ./cmd/wp-ssh-bridge
 ```
+
+The [Blood build guide](blood/README.md) covers building the standalone executable and testing both implementations against the same projects. See the [benchmark results](blood/BENCHMARKS.md) for measurements and reproduction steps.
 
 Work on the documentation site:
 

@@ -1,0 +1,137 @@
+namespace bridge
+
+test "wp-config strips DDEV-owned statements and masks nested credentials" {
+    let source = "<?php\r\ndefine( 'DB_NAME', 'production' );\r\n"
+    source.push("DEFINE(\n  \"DB_PASSWORD\",\n  \"sample);value\"\n);\n")
+    source.push("const DB_HOST = 'db.test';\ndefine('WP_DEBUG', true);\n")
+    source.push("// define('DB_USER', 'previous');\n/* define('DB_PASSWORD', 'previous'); */\n")
+    source.push("define('AUTH_KEY', 'sample-☃');\n")
+    source.push("define('X', define('MY_API_KEY', getenv('sample')));\n")
+    source.push("define('USE_SECRET_KEY', true);\ndefine('WP_MEMORY_LIMIT', '256M');\n")
+    source.push("$$table_prefix = 'abc_';\n/* That's all, stop editing! Happy publishing. */\nrequire_once 'wp-settings.php';\n")
+    let safe = sanitize_wp_config(source)
+    assert safe.starts_with("<?php\r\n$DDEV_BOOTSTRAP")
+    for marker in ["production", "sample", "previous", "db.test", "define('WP_DEBUG'", "DB_PASSWORD"] {
+        assert !safe.contains(marker)
+    }
+    assert safe.contains("define('AUTH_KEY', 'wp-ssh-bridge-local-AUTH_KEY');")
+    assert safe.contains("define('X', define('MY_API_KEY', 'wp-ssh-bridge-local-MY_API_KEY'));")
+    assert safe.contains("define('USE_SECRET_KEY', true);")
+    assert safe.contains("define('WP_MEMORY_LIMIT', '256M');")
+    assert safe.contains("$$table_prefix = 'abc_';")
+    assert safe.contains("define('WP_ENVIRONMENT_TYPE', 'development');\n\n/* That's all")
+    assert safe.ends_with("require_once 'wp-settings.php';\n")
+    assert sanitize_wp_config(safe) == safe
+}
+
+test "wp-config recognizes WordPress and service credentials by name" {
+    for name in ["AWS_ACCESS_KEY_ID", "CF_API_TOKEN", "WPMDB_LICENCE", "WP_REDIS_URL", "STRIPE_SECRET_KEY_LIVE",
+        "NONCE_SALT", "FTP_PASS", "AS3CF_SETTINGS", "DATABASE_URL", "SMTP_PASSWORD", "service_apikeytest",
+        "analyticsSecretKey", "plugin_consumerkey_sandbox", "secret_prod", "SMTP_CREDENTIALS_PRODUCTION"] {
+        let safe = sanitize_wp_config("<?php\nconst $name = 'fixture';\n")
+        assert safe.contains("const $name = 'wp-ssh-bridge-local-$name';")
+        assert !safe.contains("fixture")
+    }
+    for name in ["SALT_SOURCE", "SKIP_PASSWORD_CHECK", "PASSIVE", "KEYBOARD", "LOCK_TIMEOUT"] {
+        assert !wp_secret_name(name)
+    }
+}
+
+test "wp-config masks variable, array, putenv, quoted and heredoc values" {
+    let source = "<?php\n$$db_pass = 'fixture';\n$$options['api_key'] = 'fixture';\n"
+    source.push("$$redis = ['auth' => 'fixture', 'host' => 'kept'];\n")
+    source.push("putenv('STRIPE_SECRET_KEY=fixture');\n")
+    source.push("define('DB_PASSWORD', <<<'EOT'\nfixture);\nEOT_suffix\nfixture\n  EOT\n);\n")
+    source.push("const MY_API_KEY = 'fixture\\'end';\n$$x = 1;\n")
+    let safe = sanitize_wp_config(source)
+    assert !safe.contains("fixture")
+    assert safe.contains("$$options['api_key'] = 'wp-ssh-bridge-local';")
+    assert safe.contains("'auth' => 'wp-ssh-bridge-local', 'host' => 'kept'")
+    assert safe.contains("putenv('STRIPE_SECRET_KEY=wp-ssh-bridge-local');")
+    assert safe.contains("$$x = 1;")
+    assert sanitize_wp_config(safe) == safe
+}
+
+test "wp-config preserves expression bodies and an existing DDEV include" {
+    let source = "<?php\n// before include\n$DDEV_BOOTSTRAP"
+    source.push("if ($$a)\n  define('DB_HOST', 'sample');\n")
+    source.push("defined('DB_USER') || define('DB_USER', 'sample');\n")
+    source.push("if ($$a) define('WP_DEBUG', true); else define('WP_DEBUG', false);\n")
+    source.push("Config::define('DB_PASSWORD', 'sample');\nmy_define('DB_NAME', 'kept');\n")
+    source.push("define('COOKIE_DOMAIN', $$_SERVER[ 'HTTP_HOST' ]);\n")
+    source.push("define('WP_ENVIRONMENT_TYPE', 'production');\n")
+    let safe = sanitize_wp_config(source)
+    assert safe.starts_with("<?php\n// before include\n$DDEV_BOOTSTRAP")
+    assert !safe.contains("sample") && !safe.contains("production")
+    assert safe.contains("if ($$a)\n  define('DB_HOST', 'wp-ssh-bridge-local-DB_HOST');")
+    assert safe.contains("if ($$a) define('WP_DEBUG', false); else define('WP_DEBUG', false);")
+    assert safe.contains("my_define('DB_NAME', 'kept');")
+    assert safe.contains("define('COOKIE_DOMAIN', $$_SERVER['HTTP_HOST'] ?? '');")
+    assert sanitize_wp_config(safe) == safe
+}
+
+test "clone credentials preserve dollar signs and replace complete PHP values" {
+    let source = "<?php\ndefine('DB_PASSWORD', 'sample);tail');\nDEFINE(\n'DB_USER',\n'live'\n);\n"
+    source.push("$$table_prefix = 'old_';\n/* That’s all, stop editing! Happy publishing. */\n")
+    let cfg = default_config()
+    cfg.values.insert("clone_db_host", "db:3306")
+    cfg.values.insert("clone_db_name", "copy")
+    cfg.values.insert("clone_db_user", "copy_user")
+    cfg.values.insert("clone_db_password", "one'\\$$two$${x});end")
+    cfg.values.insert("clone_db_prefix", "new_")
+    let updated = clone_wp_config(source, cfg)?
+    assert !updated.contains("sample") && !updated.contains("tail") && !updated.contains("live")
+    assert updated.contains("define('DB_PASSWORD', 'one\\'\\\\$$two$${x});end');")
+    assert updated.contains("define('DB_USER', 'copy_user');")
+    assert updated.contains("$$table_prefix = 'new_';")
+    assert updated.contains("define('DB_NAME', 'copy');\ndefine('DB_HOST', 'db:3306');\n\n/* That’s all")
+    assert clone_wp_config(updated, cfg)? == updated
+    let (unchanged, found) = replace_wp_prefix("<?php\n", "new_")
+    assert !found && unchanged == "<?php\n"
+    let (prefixed, replaced) = replace_wp_prefix("<?php\n$$table_prefix = 'old_';\n", "new_")
+    assert replaced && prefixed == "<?php\n$$table_prefix = 'new_';\n"
+}
+
+test "wp-config keeps inserts inside PHP after a BOM and before a closing tag" {
+    let opening = "\u{feff}<?php\r\n"
+    let safe = sanitize_wp_config("${opening}define('DB_PASSWORD', 'fixture');\r\n$$table_prefix = 'wp_';\r\n?>\n")
+    assert safe.starts_with("$opening$DDEV_BOOTSTRAP") && !safe.contains("fixture")
+    assert safe.ends_with("define('WP_ENVIRONMENT_TYPE', 'development');\n?>\n")
+    let cfg = default_config()
+    cfg.values.insert("clone_db_password", "fixture")
+    cfg.values.insert("clone_db_host", "db")
+    let preamble = "<?php\n$$note = 'literal ?>';\n/* ?> */\n"
+    for ending in ["", "// done ", "# done "] {
+        let tail = "?>\ndefine('DB_PASSWORD', 'plain');\n/* That's all, stop editing! Happy publishing. */"
+        let updated = clone_wp_config("$preamble$ending$tail", cfg)?
+        assert updated.starts_with(preamble)
+        assert updated.ends_with("define('DB_PASSWORD', 'fixture');\ndefine('DB_HOST', 'db');\n$tail")
+    }
+}
+
+test "wp-config URL updates honor runtime defaults and clone mapping order" {
+    let source = "<?php\ndefine('WP_HOME', 'https://source.test');\ndefine('WP_SITEURL', 'https://source.test/wp');\n"
+    source.push("define('DB_HOST', 'source.test');\n/* That's all, stop editing! Happy publishing. */\n")
+    let ddev = update_wp_urls(source, true, "https://demo.ddev.site", "demo.ddev.site")
+    assert !ddev.contains("WP_HOME") && !ddev.contains("WP_SITEURL")
+    assert ddev.contains("define('DOMAIN_CURRENT_SITE', parse_url(getenv('DDEV_PRIMARY_URL_WITHOUT_PORT') ?: getenv('DDEV_PRIMARY_URL') ?: 'https://demo.ddev.site', PHP_URL_HOST));")
+    let standalone = update_wp_urls(source, false, "", "")
+    assert standalone.contains("define('WP_HOME', 'https://localhost');")
+    assert standalone.contains("define('WP_SITEURL', 'https://localhost');")
+    assert standalone.contains("define('DOMAIN_CURRENT_SITE', 'localhost');")
+    let moved = rewrite_wp_urls(source, [
+        DomainReplacement { old: "https://source.test", new: "https://source.test.local" },
+        DomainReplacement { old: "source.test", new: "source.test.local" },
+    ])
+    assert moved.contains("define('WP_SITEURL', 'https://source.test.local/wp');")
+    assert moved.contains("define('DB_HOST', 'source.test');")
+    assert !moved.contains("DOMAIN_CURRENT_SITE") && !moved.contains(".local.local")
+}
+
+test "clone refuses credentials outside a PHP block" {
+    let cfg = default_config()
+    for opening in ["", "html<?php", "<?phptext"] {
+        assert (try clone_wp_config("$opening\ndefine('DB_PASSWORD', 'plain');", cfg)).is_err()
+    }
+    assert clone_wp_config("\u{feff}<?php\n", cfg)?.contains("define('DB_NAME'")
+}

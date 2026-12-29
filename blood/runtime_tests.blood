@@ -1,0 +1,111 @@
+namespace bridge
+
+// Only answer the expected probe in its expected directory. Other invocations
+// fail so a change to the command, working directory or timeout fails the test.
+priv layer RuntimeProbes: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let reply = if cmd.stdout is .Capture && cmd.program == "ddev" && cmd.args == ["describe", "-j"] && cmd.cwd == "/site/sub" {
+            r#"{"message":"log"} {"raw":{"app_root":"/site","type":"wordpress","primary_url":"https://demo.ddev.site/"}}"#
+        } else if cmd.program == "/site/node_modules/.bin/wp-env" && cmd.args == ["status", "--json"] &&
+                cmd.cwd == "/site" && cmd.timeout_ns == 60_000_000_000 {
+            r#"{"status":"stopped","runtime":"docker","installPath":"/install"}"#
+        } else {
+            return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" }
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: reply, stderr: "" }
+    }
+    fn self_path() -> str { "/bin/bridge" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "project detection prefers working DDEV unless pinned to wp-env" {
+    provide { std.sys.MemFs, std.sys.Env.Test, RuntimeProbes } {
+        std.sys.Fs.make_dir_all("/site/sub")?
+        std.sys.Fs.make_dir_all("/site/.ddev")?
+        std.sys.Fs.make_dir_all("/site/node_modules/.bin")?
+        std.sys.write_text("/site/.ddev/config.yaml", "docroot: '/public/'\n")?
+        std.sys.write_text("/site/.wp-env.override.json", "{}")?
+        std.sys.write_text("/site/node_modules/.bin/wp-env", "")?
+        let ddev = resolve_runtime("/site/sub", "", "")?
+        assert ddev.mode == "ddev"
+        assert ddev.root == "/site"
+        assert ddev.kind == "wordpress"
+        assert ddev.url == "https://demo.ddev.site"
+        assert ddev.docroot == "public"
+        assert ddev.path == "/site/.ddev/wp-ssh.yaml"
+        assert !ddev.ddev.contains("message")
+        std.sys.Env.Test.set("WP_SSH_INTEGRATION", "wpenv")
+        let wp = resolve_runtime("/site/sub", "", "config/wp-ssh.yaml")?
+        assert wp.mode == "wp-env"
+        assert wp.path == "/site/config/wp-ssh.yaml"
+        assert wp.wp_env.contains("stopped")
+        std.sys.Env.Test.set("DDEV_DOCROOT", "/web/")
+        assert resolve_runtime("/site/sub", "DDEV", "")?.docroot == "web"
+    }
+}
+
+test "the nearest owning project stops inherited pins and playground discovery" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/site/sub")?
+        std.sys.write_text("/.wp-ssh.yaml", "integration: invalid\n")?
+        std.sys.write_text("/.wp-env.json", "{}")?
+        assert (try resolve_runtime("/site/sub", "", "")).is_err()
+        std.sys.write_text("/site/.wp-ssh.yaml", "# local defaults\n")?
+        let rt = resolve_runtime("/site/sub", "", "")?
+        assert rt.mode == "standalone"
+        assert rt.path == "/site/sub/.wp-ssh.yaml"
+        assert (try resolve_runtime("/site/sub", "wp-env", "")).is_err()
+    }
+}
+
+test "explicit config and integration pins override project discovery" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/site/sub")?
+        std.sys.write_text("/site/.wp-ssh.yaml", "integration: ddev\n")?
+        std.sys.write_text("/site/custom.yaml", "integration: 'invalid'\n")?
+        std.sys.write_text("/other.yaml", "integration: standalone\n")?
+        std.sys.Env.Test.set("WP_SSH_CONFIG_FILE", "custom.yaml")
+        let .Err(err) = try resolve_runtime("/site/sub", "", "") else {
+            assert false
+            return
+        }
+        assert err.message == "unknown integration \"invalid\"; use ddev, wp-env, or standalone"
+        assert resolve_runtime("/site", "", "/other.yaml")?.path == "/other.yaml"
+        assert resolve_runtime("/site", "standalone", "")?.path == "/site/custom.yaml"
+    }
+}
+
+test "a failed wp-env probe must not select standalone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/site/.ddev")?
+        std.sys.write_text("/site/.ddev/config.yaml", "")?
+        std.sys.write_text("/site/.wp-env.json", "{}")?
+        let .Err(err) = try resolve_runtime("/site", "", "") else {
+            assert false
+            return
+        }
+        assert err.message.contains("also contains a DDEV project")
+        assert (try resolve_runtime("/site", "ddev", "")).is_err()
+        assert resolve_runtime("/site", "standalone", "")?.mode == "standalone"
+        let fallback = wp_env_command("/site")
+        assert fallback.stdout is .Capture
+        assert fallback.args == ["--yes", "@wordpress/env", "status", "--json"]
+    }
+}
+
+test "runtime probe parser supports bare descriptions and rejects malformed status" {
+    let .Some(info) = parse_description(r#"{"approot":"/site","type":"wordpress"}"#) else {
+        assert false
+        return
+    }
+    assert info.root == "/site"
+    assert parse_description("bad json").is_none()
+    assert parse_description(r#"{"raw":{"name":36}}"#).is_none()
+    assert parse_description(r#"{"app_root":"/site","approot":2}"#).is_none()
+    assert !(wp_env_status(r#"{"installPath":""}"#) ?? false)
+    assert !(wp_env_status(r#"{"installPath":"/site"}trailing"#) ?? false)
+    assert !(wp_env_status(r#"{"installPath":"/site","runtime":42}"#) ?? false)
+}

@@ -1,0 +1,93 @@
+namespace bridge
+
+priv const MEDIA_UPLOADS: str = "wp-content/uploads"
+priv const MEDIA_GENERATED: str = "wp-ssh-bridge"
+
+priv fn media_exists(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(path)).is_ok()
+}
+
+priv fn placeholders_exist(local: str) -> bool needs { std.sys.Fs } {
+    media_exists(std.path.join(std.path.join(local, MEDIA_UPLOADS), MEDIA_GENERATED))
+}
+
+// Only a relative link whose immediate target is in the generated image
+// directory is a placeholder. Other links are themselves real uploads.
+priv fn media_placeholder_link(path: str, generated: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = std.sys.Fs.read_link(path)?
+    if std.path.is_abs(target) { return false }
+    let dir = std.path.parent(path) ?? "."
+    let absolute = std.path.normalize(std.path.join(dir, target))
+    (std.path.parent(absolute) ?? "") == generated
+}
+
+// Keep the root path as given (uploads can itself be a mount or link).
+// Never follow a symlink encountered below it. An explicit stack avoids
+// making recursion depth depend on names supplied by a remote project.
+priv fn media_walk(uploads: str, remove: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let generated = std.path.normalize(std.path.join(uploads, MEDIA_GENERATED))
+    let pending: Vec<str> = [""]
+    let real: Vec<str> = []
+    while !pending.is_empty() {
+        let root = pending.pop() ?? ""
+        let dir = std.path.join(uploads, root)
+        let entries = std.sys.Fs.list(dir)?
+        for entry in entries {
+            if root.is_empty() && entry.name == MEDIA_GENERATED { continue }
+            let name = if root.is_empty() { entry.name.clone() } else { std.path.join(root, entry.name) }
+            let path = std.path.join(uploads, name)
+            let kind = if entry.kind == .Other { std.sys.Fs.lstat(path)?.kind } else { entry.kind }
+            if kind == .Dir {
+                pending.push(move name)
+            } else if kind == .Symlink && media_placeholder_link(path, generated)? {
+                if remove { std.sys.Fs.remove(path)? }
+            } else if !remove {
+                real.push(std.path.join(MEDIA_UPLOADS, name))
+            }
+        }
+    }
+    real.sort()
+    real
+}
+
+priv fn remove_placeholders(uploads: str) needs { std.sys.Fs } fails { HostError } {
+    let generated = std.path.join(uploads, MEDIA_GENERATED)
+    if !media_exists(generated) { return }
+    try {
+        let _ = media_walk(uploads, true)?
+        // Remove the marker last so an interrupted cleanup can resume.
+        if std.sys.Fs.lstat(generated)?.kind == .Dir { std.sys.Fs.remove_tree(generated)? }
+        else { std.sys.Fs.remove(generated)? }
+    } catch { std.sys.IoError { .. } => fail HostError { message: "could not remove placeholder images in $uploads" } }
+}
+
+priv fn real_uploads(local: str) -> Vec<str> needs { std.sys.Fs } fails { HostError } {
+    let root = std.path.join(local, MEDIA_UPLOADS)
+    media_walk(root, false) catch {
+        std.sys.IoError { .. } => fail HostError { message: "could not list uploaded files in $root" }
+    }
+}
+
+priv fn media_ext(path: str) -> str {
+    let ext = std.path.extension(path) ?? ""
+    std.text.ascii_lower_str(ext)
+}
+
+priv fn media_upload_path(name: str) -> Option<str> {
+    if name.is_empty() || std.path.is_abs(name) { return .None }
+    for i in 0..name.len() {
+        if name.byte(i) is 0 | '\n' | '\r' | '\\' { return .None }
+    }
+    let file = std.path.normalize(name)
+    if file == ".." || file.starts_with("../") || file.starts_with("wp-ssh-bridge/") { return .None }
+    match media_ext(file) {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "bmp" | "ico" |
+        "woff" | "woff2" | "ttf" | "otf" | "eot" | "css" | "json" => .Some(move file),
+        _ => .None
+    }
+}
+
+priv fn private_upload_directories() -> Vec<str> {
+    ["backupbuddy_backups", "gravity_forms", "wpforms", "wc-logs",
+        "woocommerce_uploads", "wp-personal-data-exports"]
+}

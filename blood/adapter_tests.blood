@@ -1,0 +1,118 @@
+namespace bridge
+
+test "adapters preserve the streaming dependencies and private post groups" {
+    let spec = build_pseudonymize_spec(default_config())?
+    assert spec.tables.len() == 45
+    let drops = pseudonymize_schema_only_tables(spec)
+    assert drops.len() == 15
+    assert drops[0] == "actionscheduler_logs"
+    assert drops[14] == "woocommerce_sessions"
+    let order = pseudonymize_dump_order()
+    assert std.text.join(order, ",") == "users,usermeta,terms,wc_customer_lookup,wc_orders,wc_order_addresses,edd_customers,edd_orders,edd_customer_addresses,edd_order_addresses,@people,comments,options,sitemeta,posts,postmeta"
+    let posts = spec.tables.get("posts")?
+    assert posts.collect.len() == 3 && posts.conditions.len() == 2
+    assert posts.collect[0].map_name == "private_posts"
+    assert posts.conditions[0].columns.get("post_title")? == "email"
+    assert posts.conditions[1].values.contains("shop_subscription")
+    assert posts.conditions[1].columns.get("post_excerpt")? == "blank"
+    assert spec.tables.get("wc_webhooks")?.columns.get("status")? == "constant:disabled"
+    assert spec.protected.get("wc_product_meta_lookup")?.contains("sku")
+    assert spec.tables.get("edd_orders")?.collect[0].store_identity
+}
+
+test "project overrides preserve adapter identity until a new identity is supplied" {
+    let cfg = default_config()
+    cfg.values.insert("pseudonymize_keep_user_ids", "+42, , 7,7")
+    cfg.values.insert("pseudonymize_email_domain", "dev.test")
+    cfg.values.insert("pseudonymize_keep_text", " Brand, , Shop ")
+    cfg.rules = [
+        PseudonymizeRule { table: "comments", columns: "name=company" },
+        PseudonymizeRule { table: "users", columns: "label=email,label=blank,second=email", user_column: "uid" },
+        PseudonymizeRule { table: "users", columns: "label=login" },
+        PseudonymizeRule { table: "visitor_log", drop: true },
+        PseudonymizeRule { table: "visitor_log", columns: "name=full_name" },
+    ]
+    let spec = build_pseudonymize_spec(cfg)?
+    assert spec.email_domain == "dev.test"
+    assert spec.keep_user_ids.len() == 3 && spec.keep_user_ids[0] == 42
+    assert spec.keep_text.len() == 2 && spec.keep_text[1] == "Shop"
+    let comments = spec.tables.get("comments")?
+    let .Some(comment) = comments.identity else { assert false; return }
+    assert comment.email_column == "comment_author_email"
+    assert comments.columns.get("name")? == "company"
+    let users = spec.tables.get("users")?
+    let .Some(user) = users.identity else { assert false; return }
+    assert user.user_column == "uid" && user.email_column == "label"
+    assert users.columns.get("label")? == "login"
+    assert users.global && users.register_users
+    assert spec.tables.get("visitor_log")?.drop
+}
+
+test "keep exceptions distinguish meta keys from relationship columns and never override drops" {
+    let cfg = default_config()
+    cfg.values.insert("pseudonymize_keep_fields", "usermeta.meta_key,usermeta.user_id,usermeta.custom.phone,usermeta.session_tokens,unknown.sku")
+    let spec = build_pseudonymize_spec(cfg)?
+    assert spec.protected.get("usermeta")?.contains("meta_key")
+    assert spec.protected.get("usermeta")?.contains("user_id")
+    assert spec.protected.get("unknown")?.contains("sku")
+    let .Some(meta) = spec.tables.get("usermeta")?.meta else { assert false; return }
+    assert classify_meta(meta, "custom.phone").kind == .Protected
+    assert classify_meta(meta, "session_tokens").kind == .Drop
+    assert classify_meta(meta, "billing_email").strategy == "email"
+    assert classify_meta(meta, "shipping_state").kind == .Plain
+    assert classify_meta(meta, "wc_last_active").kind == .Drop
+    assert classify_meta(meta, "wc_last_active_at").kind == .Plain
+}
+
+test "option credentials and gateways are anchored independently" {
+    let spec = builtin_spec()
+    let .Some(options) = spec.tables.get("options")?.meta else { assert false; return }
+    for key in ["_site_transient_demo", "_transient_", "_wc_session_2", "woocommerce-stripe_settings",
+        "woocommerce_ppcp", "woocommerce_woocommerce_payments", "mollie-payments-for-woocommerce_test"] {
+        assert classify_meta(options, key).kind == .Drop
+    }
+    for key in ["store_API_KEY_LIVE", "plugin_AuthTokenproduction", "pass", "wp_pass_test", "ſecret", "api_Key"] {
+        assert classify_meta(options, key).kind == .Sensitive
+    }
+    for key in ["password_endpoint", "bypass", "test_secret__test", "xwoocommerce_stripe", "woocommerce_currency_code"] {
+        assert classify_meta(options, key).kind == .Plain
+    }
+    assert classify_meta(options, "blogname").phrase
+    assert classify_meta(options, "wp_user_roles").kind == .Protected
+    assert classify_meta(options, "admin_email").strategy == "email"
+}
+
+test "personal meta checks preserve token boundaries and protected keys" {
+    let spec = builtin_spec()
+    let .Some(meta) = spec.tables.get("postmeta")?.meta else { assert false; return }
+    assert meta.sensitive_only_in_map == "private_posts"
+    for key in ["CItY", "x_zipcode", "x_IP_y", "e-mail", "mobile2", "my_paypal", "usr_legacyPhone"] {
+        assert classify_meta(meta, key).kind == .Sensitive
+    }
+    for key in ["quantity", "capacity", "shipping", "unzip_id_adjustedXcityX", "x_ips"] {
+        assert classify_meta(meta, key).kind == .Plain
+    }
+    assert classify_meta(meta, "_billing_address_1").strategy == "street"
+    assert classify_meta(meta, "_shipping_address_2").strategy == "blank"
+    assert classify_meta(meta, "attribute_phone").kind == .Protected
+    assert classify_meta(meta, "_menu_item_email").kind == .Protected
+    assert classify_meta(meta, "edd_sku").kind == .Protected
+}
+
+test "keep validation consults the same strategies and address scanner" {
+    let fields = adapter_fields()
+    assert fields.contains("users.user_email\n")
+    assert fields.contains("postmeta._billing_email\n")
+    assert fields.contains("edd_logs\n")
+    assert adapter_holds_address("name, test%40example.org, brand")
+    assert !adapter_holds_address("shop, category")
+    let cfg = default_config()
+    for field in ["users.user_email", "usermeta.shipping_address_1", "edd_logs.name"] {
+        cfg.values.insert("pseudonymize_keep_fields", field.clone())
+        let rejected = try {
+            let _ = build_pseudonymize_spec(cfg)?
+            false
+        } catch { ConfigError { .. } => true }
+        assert rejected
+    }
+}

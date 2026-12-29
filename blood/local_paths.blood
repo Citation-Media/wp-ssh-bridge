@@ -1,0 +1,175 @@
+namespace bridge
+
+priv const WP_CONTAINER: str = "/var/www/html"
+
+priv struct LocalState {
+    tree: str = ""
+    mounts: Vec<str> = []
+    status: str = ""
+    runtime: str = ""
+    url: str = ""
+    plugin_path: str = ""
+}
+
+priv fn compose_indent(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == ' ' { n += 1 }
+    n
+}
+
+// wp-env generates short-form bind mounts. Its YAML emitter can fold a
+// long host path across lines at spaces, including paths with a custom core.
+priv fn compose_mounts(mut local: LocalState, source: str) {
+    let lines = source.split("\n")
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        i += 1
+        let line = trim_space(raw)
+        if !line.starts_with("- ") { continue }
+        let item = trim_space(line[1..line.len()])
+        if item is ">" | ">-" | "|" | "|-" {
+            let indent = compose_indent(raw)
+            item = ""
+            while i < lines.len() && compose_indent(lines[i]) > indent {
+                let more = trim_space(lines[i])
+                if more.is_empty() { break }
+                if !item.is_empty() { item.push(" ") }
+                item.push(more)
+                i += 1
+            }
+        }
+        let mount = item.trim_matches("\"'")
+        let sep = mount.rfind(":") ?? 0
+        if sep == 0 { continue }
+        let path = mount[sep+1..mount.len()]
+        if path == WP_CONTAINER && local.tree.is_empty() && std.path.is_abs(mount[0..sep]) {
+            // The development service precedes the test service.
+            local.tree = mount[0..sep].clone()
+        }
+        if path.starts_with("/var/www/html/") && path.len() > WP_CONTAINER.len()+1 {
+            let sub = path[WP_CONTAINER.len()+1..path.len()].clone()
+            if !seen.contains(sub) {
+                seen.insert(sub.clone())
+                local.mounts.push(sub)
+            }
+        }
+    }
+}
+
+priv fn parse_wp_env(raw: str) -> (LocalState, str) fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    let local = LocalState {
+        runtime: doc.str_or("runtime", "")?,
+        status: doc.str_or("status", "")?,
+    }
+    if doc.opt_field("urls")? is .Some(urls) { local.url = urls.str_or("development", "")? }
+    (local, doc.str_or("installPath", "")?)
+}
+
+// Reuse the status already obtained during runtime detection. Read compose
+// once so a concurrent restart cannot redirect one step to a different tree.
+priv fn local_state(rt: Runtime) -> LocalState needs { std.sys.Fs } fails { HostError } {
+    if rt.mode != "wp-env" { return LocalState {} }
+    let (state, install) = parse_wp_env(rt.wp_env) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid wp-env status" }
+    }
+    if install.is_empty() { fail HostError { message: "invalid wp-env status" } }
+    compose_mounts(mut state, std.sys.Fs.read_text(std.path.join(install, "docker-compose.yml")) ?? "")
+    if state.tree.is_empty() { state.tree = std.path.normalize(std.path.join(install, "WordPress")) }
+    state
+}
+
+priv fn wp_env_tree(s: Session) -> str { s.local.tree.clone() }
+priv fn wp_env_mounts(s: Session) -> Vec<str> { s.local.mounts.clone() }
+
+priv fn download_dir(s: Session) -> str {
+    let rt = s.t.runtime
+    if rt.mode == "ddev" { return std.path.join(rt.root, ".ddev/.downloads") }
+    let root = if rt.mode == "wp-env" { s.local.tree.clone() } else { rt.root.clone() }
+    std.path.join(root, ".wp-ssh/.downloads")
+}
+
+priv fn local_path(s: Session, project: str, custom: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = custom.clone()
+    if path.is_empty() || path == "." {
+        if s.t.runtime.mode == "wp-env" { return wp_env_tree(s) }
+        if project == s.t.runtime.root && s.t.runtime.mode == "ddev" {
+            path = s.t.runtime.docroot.clone()
+        } else {
+            path = std.sys.Env.var("DDEV_DOCROOT") ?? ""
+            if path.is_empty() || path == "." {
+                let yaml = std.sys.Fs.read_text(std.path.join(project, ".ddev/config.yaml")) ?? ""
+                path = runtime_scalar(yaml, "docroot")
+            }
+            path = path.trim_matches("/")
+        }
+    }
+    if path.is_empty() || path == "." { return project.clone() }
+    if std.path.is_abs(path) { return std.path.normalize(path) }
+    std.path.normalize(std.path.join(project, path))
+}
+
+priv fn local_root(s: Session) -> str needs { std.sys.Fs, std.sys.Env } {
+    local_path(s, s.t.runtime.root, value(s.cfg, "local_wp_path"))
+}
+
+priv fn relative_inside(root: str, host: str) -> Option<str> {
+    if root.is_empty() || std.path.is_abs(root) != std.path.is_abs(host) { return .None }
+    let rel = std.path.relative(std.path.normalize(root), std.path.normalize(host))
+    if rel == ".." || rel.starts_with("../") || std.path.is_abs(rel) { return .None }
+    .Some(rel)
+}
+
+priv fn container_under(root: str, host: str) -> Option<str> {
+    let rel = relative_inside(root, host)?
+    if rel.is_empty() || rel == "." { return .Some(WP_CONTAINER) }
+    .Some("$WP_CONTAINER/$rel")
+}
+
+priv fn container_path(s: Session, host: str) -> Option<str> {
+    if s.t.runtime.mode == "wp-env" { return container_under(s.local.tree, host) }
+    container_under(s.t.runtime.root, host)
+}
+
+priv fn container_wp_path(s: Session) -> str needs { std.sys.Fs, std.sys.Env } {
+    container_path(s, local_root(s)) ?? WP_CONTAINER
+}
+
+priv fn local_url(s: Session) -> str needs { std.sys.Env } {
+    let url = value(s.cfg, "local_url")
+    if !url.is_empty() { return trim_site_url(url) }
+    for key in ["DDEV_PRIMARY_URL_WITHOUT_PORT", "DDEV_PRIMARY_URL"] {
+        if std.sys.Env.var_non_empty(key) is .Some(v) { return trim_site_url(v) }
+    }
+    if s.t.runtime.mode == "ddev" { return s.t.runtime.url.clone() }
+    trim_site_url(s.local.url)
+}
+
+priv fn mount_fields(text: str) -> Vec<str> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(text)
+    let keys: Vec<str> = []
+    for key in ["plugins", "themes", "mappings"] {
+        if doc.opt_field(key)? is .Some(found) {
+            let field = found
+            let active = if key == "mappings" { field.next_field()?.is_some() } else { field.next_elem()?.is_some() }
+            if active { keys.push(key.clone()) }
+        }
+    }
+    keys
+}
+
+priv fn local_mounts(s: Session) -> str needs { std.sys.Fs } {
+    if s.t.runtime.mode != "wp-env" { return "" }
+    let keys: Vec<str> = []
+    for file in [".wp-env.json", ".wp-env.override.json"] {
+        let path = std.path.join(s.t.runtime.root, file)
+        let raw = std.sys.Fs.read_text(path) ?? ""
+        if raw.is_empty() { continue }
+        for key in mount_fields(raw) ?? [] {
+            if !keys.contains(key) { keys.push(key.clone()) }
+        }
+    }
+    std.text.join(keys, " and ")
+}

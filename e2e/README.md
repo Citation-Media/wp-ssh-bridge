@@ -26,6 +26,18 @@ e2e/wpsb-e2e test
 
 After changing Go code, run `e2e/wpsb-e2e build`. The containers pick up the new binary without a restart.
 
+### Test a prebuilt executable
+
+On Linux, set `WPSB_E2E_BINARY` to an executable that runs both on this machine and in the Debian containers. The harness stages the same bytes for both. With the stack running you can switch builds without restarting the containers.
+
+```bash
+scripts/build-blood.sh --static
+WPSB_E2E_BINARY="$PWD/dist/wp-ssh-bridge" e2e/wpsb-e2e build
+e2e/wpsb-e2e test
+```
+
+To compare two Linux builds against the same SSH source, run `e2e/benchmark-pull.sh /path/to/baseline /path/to/candidate` after `up`. This **resets the source and workstation fixtures**. Keep the stack idle during the benchmark. Each sample times a pseudonymized database pull without file sync or import. The script alternates order and checks every gzip file outside the timed interval. Exclude sample zero as warmup. Add `--full` before the two paths to measure repeated pulls with `--clone-images`, file sync and import. The full benchmark checks that the dump was removed and verifies a synced file, the database marker and the Elementor and Automatic.css rebuild markers after every sample. Pass an optional third executable path after the candidate to include the previous build. The six measured rounds then cover all six execution orders.
+
 ## The machines
 
 | Machine | SSH alias | What it simulates |

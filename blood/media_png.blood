@@ -1,0 +1,60 @@
+namespace bridge
+
+priv fn media_png_chunk(mut out: Vec<u8>, kind: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_of()[start..out.len()])
+    out.push_u32_be(crc)
+}
+
+// Use palette order of first appearance. The mark is centered, so the
+// top-left pixel is always the site background. Include alpha in the key
+// because translucent logos use the same RGB value at different opacities.
+priv fn media_indexed_png(picture: view image.Image) -> Option<Vec<u8>> {
+    let width = picture.w.to_u64()
+    let height = picture.h.to_u64()
+    let pixels = picture.pixels.view_of()
+    let palette: Vec<u8> = []
+    let alpha: Vec<u8> = []
+    let colors: Map<u32, u8> = Map.new()
+    let rows: Vec<u8> = Vec.with_capacity_u8((width + 1) * height)
+    let previous: u32 = 0
+    let index: u8 = 0
+    let translucent = false
+    let offset: u64 = 0
+    for _ in 0..height {
+        rows.push(0) // PNG filter None
+        for _ in 0..width {
+            let rgba = std.bytes.load_u32_le(pixels, offset)
+            if rgba != previous || offset == 0 {
+                previous = rgba
+                if (try colors.get(rgba)) is .Ok(found) {
+                    index = found
+                } else {
+                    if alpha.len() == 256 { return .None }
+                    index = alpha.len().to_u8()
+                    colors.insert(rgba, index)
+                    palette.push_bytes(pixels[offset..offset+3])
+                    alpha.push(pixels[offset+3])
+                    if pixels[offset+3] != 255 { translucent = true }
+                }
+            }
+            rows.push(index)
+            offset += 4
+        }
+    }
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let header: Vec<u8> = []
+    header.push_u32_be(picture.w)
+    header.push_u32_be(picture.h)
+    header.push_bytes([8, 3, 0, 0, 0])
+    media_png_chunk(mut out, "IHDR", header)
+    media_png_chunk(mut out, "PLTE", palette)
+    if translucent { media_png_chunk(mut out, "tRNS", alpha) }
+    let compressed = std.compress.deflate.deflate_zlib(rows)
+    media_png_chunk(mut out, "IDAT", compressed)
+    media_png_chunk(mut out, "IEND", [])
+    .Some(move out)
+}

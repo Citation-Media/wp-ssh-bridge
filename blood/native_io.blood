@@ -1,0 +1,48 @@
+namespace bridge
+
+extern service NativeIO {
+    fn chmod(path: [u8], mode: u32) -> i32 = "wpsb_chmod"
+    fn symlink(path: [u8]) -> i32 = "wpsb_symlink"
+    fn on_signal(program: [u8], dir: [u8], socket: [u8], host: [u8]) = "wpsb_on_signal"
+    fn disarm() = "wpsb_disarm"
+    fn begin_scan() -> i32 = "wpsb_begin_scan"
+    fn end_scan() = "wpsb_end_scan"
+    fn no_core() = "wpsb_no_core"
+    fn export_done() = "wpsb_export_done"
+    fn zopen(path: [u8], write: i32) -> u64 = "wpsb_zopen"
+    fn zread(id: u64, mut buf: [u8]) -> i32 = "wpsb_zread"
+    fn zwrite(id: u64, buf: [u8]) -> i32 = "wpsb_zwrite"
+    fn zclose(id: u64) -> i32 = "wpsb_zclose"
+    fn sync_file(path: [u8]) -> i32 = "wpsb_sync"
+    fn decoder() -> u64 = "wpsb_decoder"
+    fn decode(id: u64, src: [u8], mut dst: [u8], mut counts: [u64]) -> i32 = "wpsb_decode"
+    fn decoder_end(id: u64) = "wpsb_decoder_end"
+}
+
+priv fn file_mode(path: str, mode: u32) needs { NativeIO } fails { HostError } {
+    if NativeIO.chmod(path, mode) != 0 { fail HostError { message: "cannot change permissions on $path" } }
+}
+
+priv fn is_symlink(path: str) -> bool needs { NativeIO } { NativeIO.symlink(path) != 0 }
+
+priv fn gzip_open(path: str, write: bool) -> u64 needs { NativeIO } fails { HostError } {
+    let id = NativeIO.zopen(path, if write { 1 } else { 0 })
+    if id == 0 { fail HostError { message: "could not open compressed database dump $path" } }
+    id
+}
+
+priv fn gzip_read(id: u64, mut buffer: [u8]) -> u64 needs { NativeIO } fails { HostError } {
+    let n = NativeIO.zread(id, mut buffer)
+    if n < 0 { fail HostError { message: "invalid or incomplete compressed database dump" } }
+    n.to_u64()
+}
+
+priv fn gzip_write(id: u64, buf: [u8]) needs { NativeIO } fails { HostError } {
+    if NativeIO.zwrite(id, buf) != 0 { fail HostError { message: "writing the compressed database dump failed" } }
+}
+
+priv fn gzip_close(id: u64) needs { NativeIO } fails { HostError } {
+    if NativeIO.zclose(id) != 0 { fail HostError { message: "closing the compressed database dump failed" } }
+}
+
+priv fn gzip_release(id: u64) needs { NativeIO } { let _ = NativeIO.zclose(id) }

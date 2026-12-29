@@ -1,0 +1,277 @@
+namespace bridge
+
+// Learn names at table boundaries. Incomplete first/last pairs are scoped
+// to their object. Published records and protected phrases store hashes only.
+@derive(Copy)
+priv struct NameKey { hash: u64, first: u64, two: u64 }
+@derive(Copy)
+pub struct NameEntry { key: NameKey, person: Person }
+priv struct NameParts { first: Vec<u8> = [], last: Vec<u8> = [] }
+pub struct Names {
+    seed: std.crypto.SipKey
+    entries: Map<u64,Person> = Map.new()
+    protected: Set<u64> = Set.new()
+    pending: Map<u64,NameEntry> = Map.new()
+    protect_next: Set<u64> = Set.new()
+    partial: Map<str,NameParts> = Map.new()
+    prefixes: Vec<u64> = Vec.filled<u64>(131072, 0)
+}
+
+priv fn name_gap(text: [u8], at: u64) -> u64 {
+    let i = at
+    while i < text.len() && i-at <= 16 {
+        if text[i] is ' ' | '\t' | '\r' | '\n' { i += 1 }
+        else if text[i] == 194 && i+1 < text.len() && text[i+1] == 160 { i += 2 }
+        else if text[i] == '&' && scan_starts(text, i, "&nbsp;") { i += 6 }
+        else { break }
+    }
+    if i-at > 16 { 0 } else { i-at }
+}
+
+// Fold without changing byte positions, including on legacy single-byte
+// text. Zero means punctuation, or a full output buffer.
+@inline
+priv fn name_char(s: [u8], i: u64, mut dst: [u8], n: u64) -> u64 {
+    if n >= dst.len() { return 0 }
+    let b = s[i]
+    if b < 128 {
+        if !std.text.is_ascii_alpha(b) && !(b is '-' | 39 | '.') { return 0 }
+        dst[n] = std.text.ascii_lower(b)
+        return 1
+    }
+    let d = std.bytes.decode_utf8_at(s, i) catch {
+        std.Malformed { .. } => { dst[n] = b; return 1 }
+    }
+    if d.len > dst.len()-n { return 0 }
+    if d.c != 0x2019 && !scan_name_char(d.c) { return 0 }
+    let bytes: [u8; 4] = [0u8; 4]
+    let width = std.bytes.encode_utf8_at(mut bytes, 0, std.text.lower_char(d.c)) ?? 0
+    for j in 0..d.len { dst[n+j] = if width == d.len { bytes[j] } else { s[i+j] } }
+    d.len
+}
+
+@overflow(wrap)
+priv fn name_bucket(word: [u8]) -> u64 {
+    let hash: u32 = 2166136261
+    for b in word { hash = (hash ^ b.to_u32()) * 16777619 }
+    (hash & 0x7fffff).to_u64()
+}
+
+priv fn name_end(s: [u8]) -> u64 {
+    let end = s.len()
+    if end >= 2 && scan_starts(s, end-2, "'s") { end -= 2 }
+    else if end >= 4 && scan_starts(s, end-4, "’s") { end -= 4 }
+    while end > 0 {
+        if s[end-1] is '.' | 39 | '-' { end -= 1 }
+        else if end >= 3 && scan_starts(s, end-3, "’") { end -= 3 }
+        else { break }
+    }
+    end
+}
+
+priv fn Names.key(d: Names, s: [u8]) -> Option<NameKey> {
+    let buf: [u8; 96] = [0u8; 96]
+    let i: u64 = 0
+    let n: u64 = 0
+    let words: u64 = 0
+    let first: u64 = 0
+    let two: u64 = 0
+    let last: u64 = 0
+    while i < s.len() {
+        let gap = name_gap(s, i)
+        if gap != 0 { i += gap; continue }
+        if n >= buf.len() || words == 6 { return .None }
+        if n > 0 { buf[n] = ' '; n += 1 }
+        let start = n
+        while i < s.len() {
+            let width = name_char(s, i, mut buf, n)
+            if width == 0 { break }
+            n += width
+            i += width
+        }
+        if n == start { return .None }
+        last = n-start
+        words += 1
+        if words == 1 {
+            if last < 2 { return .None }
+            first = name_bucket(buf[0..n])
+        }
+        if words == 2 && i < s.len() { two = name_bucket(buf[0..name_end(buf[0..n])]) }
+    }
+    if words < 2 || last < 2 || n < 5 { return .None }
+    let end = name_end(buf[0..n])
+    if words == 2 { two = name_bucket(buf[0..end]) }
+    let hash = d.seed.hash13(buf[0..end])
+    .Some(NameKey { hash, first, two })
+}
+
+pub fn Names.note(mut d: Names, s: [u8], p: Person) -> Option<NameEntry> {
+    if p.kept { return .None }
+    let key = d.key(s)?
+    if d.protected.contains(key.hash) { return .None }
+    let item = NameEntry { key, person: p }
+    d.pending.insert(key.hash, item)
+    .Some(item)
+}
+
+pub fn Names.part(mut d: Names, object: str, s: [u8], first: bool, person: Person) {
+    if person.kept || s.is_empty() || s.len() > 96 { return }
+    let pair = d.partial.remove(object) ?? NameParts {}
+    if first { pair.first = s.to_vec() } else { pair.last = s.to_vec() }
+    if pair.first.is_empty() || pair.last.is_empty() {
+        d.partial.insert(object.clone(), pair)
+        return
+    }
+    let name = std.bytes.Bytes.new()
+    name.push_bytes(pair.first)
+    name.push_byte(' ')
+    name.push_bytes(pair.last)
+    let _ = d.note(name, person)
+}
+
+pub fn Names.protect(mut d: Names, s: [u8]) {
+    if d.key(s) is .Some(k) { let _ = d.protect_next.insert(k.hash) }
+}
+
+pub fn Names.publish(mut d: Names) {
+    for h in d.protect_next.items_view() {
+        d.protected.insert(h)
+        let _ = d.entries.remove(h)
+    }
+    d.protect_next = Set.new()
+    for h in d.pending.keys_view() {
+        if d.protected.contains(h) { continue }
+        let .Some(item) = d.pending.lookup(h) else { continue }
+        d.entries.insert(h, item.person)
+        for k in [item.key.first, item.key.two] { d.prefixes[k/64] |= 1u64 << (k%64) }
+    }
+    d.pending = Map.new()
+}
+
+priv fn Names.possible(d: Names, key: u64, first: bool, row: Vec<NameEntry>) -> bool {
+    if d.prefixes[key/64] & (1u64 << (key%64)) != 0 { return true }
+    for item in row {
+        if (if first { item.key.first } else { item.key.two }) == key { return true }
+    }
+    false
+}
+
+priv fn Names.lookup(d: Names, hash: u64, row: Vec<NameEntry>) -> Option<Person> {
+    if d.entries.lookup(hash) is .Some(id) { return .Some(id) }
+    for item in row { if item.key.hash == hash { return .Some(item.person) } }
+    .None
+}
+
+// Search at most six words, retaining the longest match. An email marker
+// after the final word belongs to the address matcher.
+pub fn Names.at(d: Names, text: [u8], at: u64, row: Vec<NameEntry>) -> Option<(u64,Person)> {
+    if d.entries.is_empty() && row.is_empty() { return .None }
+    if at >= text.len() || !scan_word_starts_at(text, at) { return .None }
+    let buf: [u8; 97] = [0u8; 97]
+    let n: u64 = 0
+    let pos = at
+    let best: Option<(u64,Person)> = .None
+    for idx in 0..6 {
+        let start = pos
+        while pos < text.len() {
+            if n == buf.len() { return best }
+            let width = name_char(text, pos, mut buf, n)
+            if width == 0 { break }
+            pos += width
+            n += width
+        }
+        if pos == start { break }
+        let gap = name_gap(text, pos)
+        if idx == 0 {
+            if gap == 0 || !d.possible(name_bucket(buf[0..n]), true, row) { break }
+        } else {
+            let end = name_end(buf[0..n])
+            if idx == 1 && !d.possible(name_bucket(buf[0..end]), false, row) { break }
+            if (pos == text.len() || !scan_digit(text[pos])) && !scan_has_at_marker(text, pos+gap) {
+                if d.lookup(d.seed.hash13(buf[0..end]), row) is .Some(id) {
+                    best = .Some((pos-(n-end), id))
+                }
+            }
+        }
+        if gap == 0 || n >= buf.len() { break }
+        buf[n] = ' '
+        n += 1
+        pos += gap
+    }
+    best
+}
+
+@derive(Copy)
+priv struct ScanStats { emails: u64 = 0, other: u64 = 0 }
+priv struct ScanOptions {
+    emails_only: bool = false
+    skip_numbers: bool = false
+    row: Vec<NameEntry> = []
+}
+
+// Names.at needs at least two words. Exclude short single tokens
+// without skipping the independent email and numeric scans.
+priv fn can_contain_name(text: [u8]) -> bool {
+    if text.len() >= 64 { return true }
+    for c in text {
+        if c is ' ' | '\t' | '\n' | '\r' | 194 | '&' { return true }
+    }
+    false
+}
+
+// Return None when no bytes changed. In particular no per-value output
+// buffer is allocated when a clean value can be forwarded as is.
+priv fn redact_text(text: [u8], ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions, mut stats: ScanStats) -> Option<Vec<u8>> {
+    let dst = std.bytes.Bytes.new()
+    let copied: u64 = 0
+    let i: u64 = 0
+    let match_names = !opts.emails_only && (!names.entries.is_empty() || !opts.row.is_empty()) && can_contain_name(text)
+    while i < text.len() {
+        let hit = if match_names { scan_at(text, i, copied, false, opts.skip_numbers) }
+            else { scan_next(text, i, copied, opts.emails_only, opts.skip_numbers) }
+        let replacement = ""
+        if hit.kind == .None {
+            let c = text[i]
+            if !match_names || hit.next > i || !(scan_alpha(c) || (c >= 195 && c <= 244)) {
+                i = if hit.next > i { hit.next } else { i+1 }
+                continue
+            }
+            let .Some((end, p)) = names.at(text, i, opts.row) else {
+                // A lower-case continuation cannot start a second name.
+                // Preserve the boundary immediately after a JSON escape.
+                let escaped = i > 0 && text[i-1] == 92
+                i += 1
+                if !escaped {
+                    while i < text.len() && std.text.is_ascii_lower(text[i]) { i += 1 }
+                }
+                continue
+            }
+            hit.start = i
+            hit.end = end
+            replacement = p.display()
+        } else if hit.kind == .Email {
+            let raw = text[hit.start..hit.end]
+            let address = if scan_encoded(raw) { Vec.into_str_lossy(scan_address(raw)) } else { std.text.from_utf8_lossy(raw) }
+            let .Some(person) = ids.replacement_email(address) else { i = hit.end; continue }
+            if copied == 0 { dst.reserve(std.num.min(text.len(), 256) + 32) }
+            dst.push_bytes(text[copied..hit.start])
+            if person.guest { dst.push_str("guest-"); dst.push_str(person.last()) }
+            else { dst.push_str("user-"); dst.push_u64(person.id) }
+            dst.push_byte('@')
+            dst.push_str(ids.domain)
+            copied = hit.end
+            i = hit.end
+            stats.emails += 1
+            continue
+        } else { replacement = scan_placeholder(hit.kind) }
+        i = hit.end
+        if !keep.is_empty() && keep.contains(std.text.from_utf8_slice(text[hit.start..hit.end]) ?? "") { continue }
+        stats.other += 1
+        dst.push_bytes(text[copied..hit.start])
+        dst.push_str(replacement)
+        copied = hit.end
+    }
+    if copied == 0 { return .None }
+    dst.push_bytes(text[copied..text.len()])
+    .Some(std.bytes.Bytes.into_vec(move dst))
+}

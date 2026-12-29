@@ -1,0 +1,159 @@
+namespace bridge
+
+// URLs are replaced in original byte order, once. A destination that
+// contains its source (example.test.ddev.site) must not be rewritten again.
+priv struct StageMatcher {
+    pairs: Vec<DomainReplacement> = []
+    first: [bool; 256] = [false; 256]
+    needles: Vec<Vec<u8>> = []
+}
+
+priv fn stage_matcher(pairs: Vec<DomainReplacement>) -> StageMatcher {
+    let matcher = StageMatcher {}
+    let searched: Vec<str> = []
+    for pair in pairs {
+        if pair.old.is_empty() { continue }
+        matcher.pairs.push(pair.clone())
+        searched.push(pair.old.clone())
+        if pair.old.contains("/") {
+            let old = pair.old.replace("/", "\\/")
+            searched.push(old.clone())
+            matcher.pairs.push(DomainReplacement { old, new: pair.new.replace("/", "\\/") })
+        }
+    }
+    // A single host can cover the plain URL and both JSON slash variants.
+    // Use SQL-escaped needles so unrelated INSERTs need no row parsing.
+    searched.sort_by { a, b => a.len().cmp(b.len()) }
+    let kept: Vec<str> = []
+    for text in searched {
+        matcher.first[text.byte(0).to_u64()] = true
+        let covered = for shorter in kept {
+            if text.contains(shorter) { break true }
+        } else { false }
+        if covered { continue }
+        kept.push(text.clone())
+        let literal: Vec<u8> = []
+        for i in 0..text.len() {
+            let c = text.byte(i)
+            let esc = sql_escape(c)
+            if esc == 0 { literal.push(c) } else { literal.push('\\'); literal.push(esc) }
+        }
+        matcher.needles.push(move literal)
+    }
+    matcher
+}
+
+priv fn stage_match(m: StageMatcher, text: [u8]) -> bool {
+    for needle in m.needles {
+        if std.bytes.find(text, 0, text.len(), needle) != text.len() { return true }
+    }
+    false
+}
+
+priv fn stage_plain(m: StageMatcher, data: [u8]) -> Option<Vec<u8>> {
+    let edits = ValueEdits {}
+    let i: u64 = 0
+    while i < data.len() {
+        if !m.first[data[i].to_u64()] { i += 1; continue }
+        let start = i
+        for pair in m.pairs {
+            if scan_starts(data, i, pair.old) {
+                i += pair.old.len()
+                begin_value_edit(mut edits, data, start, i)
+                edits.out.push_str(pair.new)
+                break
+            }
+        }
+        if i == start { i += 1 }
+    }
+    finish_value_edits(move edits, data)
+}
+
+// PHP stores string lengths in bytes. Only rewrite values, never keys,
+// class names, or references. An explicit stack bounds container nesting.
+// The only recursion is for strings that are serialized values themselves.
+priv fn stage_serialized(m: StageMatcher, data: [u8], depth: u64) -> Option<Vec<u8>> fails { std.Malformed, HostError } {
+    let edits = ValueEdits {}
+    let stack: Vec<u64> = []
+    let at: u64 = 0
+    loop {
+        if !stack.is_empty() {
+            if stack[stack.len()-1] == 0 {
+                serialized_expect(data, mut at, '}')?
+                let _ = stack.pop() ?? 0
+                if stack.is_empty() { break }
+                continue
+            }
+            if stack.len() > 64 || at >= data.len() { fail std.Malformed { at } }
+            stack[stack.len()-1] -= 1
+            let key = data[at]
+            at += 1
+            serialized_expect(data, mut at, ':')?
+            if key == 'i' { serialized_scalar(data, mut at)? }
+            else if key == 's' {
+                let _ = serialized_body(data, mut at, '"', '"')?
+                serialized_expect(data, mut at, ';')?
+            } else { fail std.Malformed { at } }
+        }
+        if at >= data.len() { fail std.Malformed { at } }
+        let token = at
+        let kind = data[at]
+        at += 1
+        if kind != 'N' { serialized_expect(data, mut at, ':')? }
+        match kind {
+            'N' => serialized_expect(data, mut at, ';')?,
+            'i' | 'd' | 'b' | 'r' | 'R' => serialized_scalar(data, mut at)?,
+            's' | 'E' => {
+                let (start, end) = serialized_body(data, mut at, '"', '"')?
+                serialized_expect(data, mut at, ';')?
+                if kind == 's' {
+                    if stage_value(m, data[start..end], depth + 1)? is .Some(changed) {
+                        begin_value_edit(mut edits, data, token, at)
+                        write_serialized_string(mut edits.out, changed)
+                        edits.out.push_byte(';')
+                    }
+                }
+            },
+            'C' => {
+                let (a, b) = serialized_body(data, mut at, '"', '"')?
+                serialized_expect(data, mut at, ':')?
+                let (start, end) = serialized_body(data, mut at, '{', '}')?
+                if stage_value(m, data[start..end], depth + 1)? is .Some(changed) {
+                    begin_value_edit(mut edits, data, token, at)
+                    edits.out.push_str("C:")
+                    edits.out.push_u64(b - a)
+                    edits.out.push_str(":\"")
+                    edits.out.push_bytes(data[a..b])
+                    edits.out.push_str("\":")
+                    edits.out.push_u64(changed.len())
+                    edits.out.push_str(":{")
+                    edits.out.push_bytes(changed)
+                    edits.out.push_byte('}')
+                }
+            },
+            'O' | 'a' => {
+                if kind == 'O' {
+                    let _ = serialized_body(data, mut at, '"', '"')?
+                    serialized_expect(data, mut at, ':')?
+                }
+                stack.push(serialized_length(data, mut at)?)
+                serialized_expect(data, mut at, '{')?
+            },
+            _ => fail std.Malformed { at },
+        }
+        if stack.is_empty() { break }
+    }
+    if std.json.skip_ws(data, at) != data.len() { fail std.Malformed { at } }
+    finish_value_edits(move edits, data)
+}
+
+priv fn stage_value(m: StageMatcher, data: [u8], depth: u64) -> Option<Vec<u8>> fails { HostError } {
+    if data.len() >= 4 && (data[0] is 'a' | 'O' | 's' | 'C') && data[1] == ':' && scan_digit(data[2]) {
+        if depth >= 64 { fail HostError { message: "the dump holds a deeply nested serialized value" } }
+        return stage_serialized(m, data, depth) catch {
+            std.Malformed { .. } => stage_plain(m, data)
+            HostError { message } => fail HostError { message }
+        }
+    }
+    stage_plain(m, data)
+}

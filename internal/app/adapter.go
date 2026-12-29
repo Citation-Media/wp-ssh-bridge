@@ -70,11 +70,16 @@ func persistPromptedConfig(runtime runtimeContext, opts configOptions, cfg Confi
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	cfg.restorePrivateSettings(saved)
+	return writeConfigForRuntime(runtime, opts.ConfigFile, cfg)
+}
+
+// Environment credentials and one-off transfer permissions must not become defaults.
+func (cfg *Config) restorePrivateSettings(saved Config) {
 	cfg.CloneDBPassword = saved.CloneDBPassword
 	cfg.LocalAdmin = saved.LocalAdmin
 	cfg.SkipPseudonymize = saved.SkipPseudonymize
 	cfg.AllowPseudonymizedPush = saved.AllowPseudonymizedPush
-	return writeConfigForRuntime(runtime, opts.ConfigFile, cfg)
 }
 
 func (adapter standaloneAdapter) PostPullHooks() []operationHook {

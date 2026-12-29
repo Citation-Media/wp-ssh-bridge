@@ -198,3 +198,9 @@ func TestLockLocalAdminStopsWhenTheDatabaseCannotBeRead(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestLocalAdminLoginLength(t *testing.T) {
+	if !validLocalAdminLogin(strings.Repeat("x", 60)) || validLocalAdminLogin(strings.Repeat("x", 61)) {
+		t.Fatal("local administrator logins must allow at most 60 ASCII characters")
+	}
+}

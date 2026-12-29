@@ -1,0 +1,139 @@
+namespace bridge
+
+@derive(std.Json)
+priv struct Inventory {
+    dump: Vec<str> = []
+    existing: Vec<str> = []
+    source: str = ""
+    previous: str = ""
+    listed: bool = false
+}
+
+@derive(std.Json)
+priv struct Rename { original: str, destination: str }
+
+@derive(std.Json)
+priv struct TablePlan {
+    source: str = ""
+    final: str = ""
+    drops: Vec<str> = []
+    renames: Vec<Rename> = []
+    kept: u64 = 0
+    unowned: u64 = 0
+}
+
+priv fn folded(tables: Vec<str>) -> Set<str> {
+    let names: Set<str> = Set.new()
+    for name in tables { names.insert(std.text.lower(name)) }
+    names
+}
+
+// A longer prefix with both options and users denotes another installation.
+// Individual multisite blogs have options but share the network's users.
+// Keep this rule in sync with installationTablesAwk on the SSH source.
+priv fn installation(tables: Vec<str>, prefix: str) -> Vec<str> {
+    let p = std.text.lower(prefix)
+    let names = folded(tables)
+    let others: Vec<str> = []
+    for name in names.items_view() {
+        if !name.starts_with(p) || !name.ends_with("options") || name.len() <= p.len() + 7 { continue }
+        let other = name[0..name.len() - 7].clone()
+        if names.contains("${other}users") { others.push(other) }
+    }
+    let owned: Vec<str> = []
+    for table in tables {
+        let name = std.text.lower(table)
+        if !name.starts_with(p) { continue }
+        let foreign = for other in others {
+            if name.starts_with(other) { break true }
+        } else { false }
+        if !foreign { owned.push(table.clone()) }
+    }
+    owned
+}
+
+priv fn whole_database(reset: str, mode: str) -> bool {
+    reset == "database" || (reset != "installation" && mode != "standalone")
+}
+
+priv fn table_plan(i: Inventory, mode: str, reset: str, clone: bool, prefix: str) -> TablePlan fails { HostError } {
+    let keep = reset == "none"
+    let owned: Vec<str> = []
+    if whole_database(reset, mode) { owned = i.existing.clone() }
+    else if !i.previous.is_empty() { owned = installation(i.existing, i.previous) }
+    let plan = TablePlan {}
+    let imported = folded(i.dump)
+    if clone {
+        plan.source = i.source.clone()
+        plan.final = if prefix.is_empty() { i.source.clone() } else { prefix.clone() }
+        let existing = folded(i.existing)
+        let allowed = folded(owned)
+        let writes = i.dump.clone()
+        if std.text.lower(plan.final) != std.text.lower(plan.source) {
+            for table in installation(i.dump, i.source) {
+                if !table.is_char_boundary(i.source.len()) {
+                    fail HostError { message: "invalid table prefix boundary" }
+                }
+                let name = plan.final.clone()
+                name.push(table[i.source.len()..table.len()])
+                let key = std.text.lower(name)
+                if imported.contains(key) {
+                    fail HostError { message: "cannot rename $table to $name for clone_db_prefix (--db-prefix): the source database also contains $name" }
+                }
+                if keep && existing.contains(key) {
+                    fail HostError { message: "cannot rename $table to $name for clone_db_prefix (--db-prefix): db_reset none keeps the existing $name" }
+                }
+                plan.renames.push(Rename { original: table.clone(), destination: name.clone() })
+                writes.push(name)
+            }
+        }
+        // Check both the dump's original names and every destination. Only
+        // after all checks pass may the caller send the dump to WP-CLI.
+        for table in writes {
+            let key = std.text.lower(table)
+            if existing.contains(key) && !allowed.contains(key) {
+                fail HostError { message: "the target database already contains $table, which does not belong to the WordPress installation at the target; the clone would overwrite it. Remove it or clone into another database" }
+            }
+        }
+        for table in installation(i.existing, plan.final) {
+            let key = std.text.lower(table)
+            if !allowed.contains(key) && !imported.contains(key) { plan.unowned += 1 }
+        }
+    }
+    for table in owned {
+        if !imported.contains(std.text.lower(table)) {
+            if keep { plan.kept += 1 } else { plan.drops.push(table.clone()) }
+        }
+    }
+    plan.drops.sort()
+    plan
+}
+
+priv fn plan_import(t: Transfer, cfg: Config) -> TablePlan needs { Platform } fails { HostError } {
+    let rewrite = prepare_url_rewrite(cfg)?
+    send("stage", rewrite)?
+    let raw = property("tables")?
+    let i = std.json.decode<Inventory>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid table inventory" }
+    }
+    let reset = value(cfg, "db_reset")
+    let prefix = value(cfg, "clone_db_prefix")
+    if t.clone && (i.source.is_empty() || i.dump.is_empty()) {
+        if !prefix.is_empty() {
+            fail HostError { message: "could not detect the source table prefix or the cloned tables, which clone_db_prefix (--db-prefix) needs to rename them" }
+        }
+        send("warning", "Could not determine the cloned tables; tables of a previous installation in the target database are left in place.")?
+        return TablePlan {}
+    }
+    if i.dump.is_empty() { return TablePlan {} }
+    if !i.listed {
+        if t.clone { fail HostError { message: "list target database tables: inventory unavailable" } }
+        send("warning", "Could not list the local tables before the import; tables the pulled database does not contain are left in place.")?
+        return TablePlan {}
+    }
+    if !t.clone && i.previous.is_empty() && !whole_database(reset, t.runtime.mode) {
+        send("warning", r#"Could not read the local $table_prefix; tables the pulled database does not contain are left in place."#)?
+        return TablePlan {}
+    }
+    table_plan(i, t.runtime.mode, reset, t.clone, prefix)?
+}

@@ -41,7 +41,7 @@ func placeholderFixture(t *testing.T, report string) (*App, *bytes.Buffer, strin
 	installFakeSSH(t, dir, `#!/bin/sh
 for last; do :; done
 case "$last" in
-*--skip-plugins*) printf 'Notice: something\n%s\n' `+shellQuote(report)+` ;;
+*--skip-plugins*after_wp_config_load*DISABLE_WP_CRON*) printf 'Notice: something\n%s\n' `+shellQuote(report)+` ;;
 *tar*) exec sh -c "$last" ;;
 esac
 `)

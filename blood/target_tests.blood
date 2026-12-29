@@ -1,0 +1,72 @@
+namespace bridge
+
+test "destinations accept SSH aliases and full addresses" {
+    let alias = parse_destination("prod")?
+    assert alias.address() == "prod"
+    let host = parse_destination("ssh://deploy@prod.example:2222")?
+    assert host.address() == "deploy@prod.example"
+    assert host.describe() == "deploy@prod.example:2222"
+    assert host == parse_destination(" deploy@prod.example:2222 ")?
+    assert parse_destination("prod:22")?.describe() == "prod"
+}
+
+test "resolved IPv6 host is displayed in brackets" {
+    let dump = "user deploy\nhostname 2001:db8::1\nport 2222\nidentityagent /tmp/agent.sock\n"
+    let .Some(dest) = parse_ssh_dump(dump) else {
+        assert false
+        return
+    }
+    assert dest.describe() == "deploy@[2001:db8::1]:2222"
+    assert parse_ssh_dump("nothing useful").is_none()
+}
+
+test "destination validation rejects malformed input" {
+    for s in ["", "deploy@", "deploy@prod extra", "prod/var/www", "2001:db8::1",
+        "deploy@[2001:db8::1]:2222", "ssh://[2001:db8::1]:22", "deploy@prod:abc",
+        "dep;loy@prod", "deploy@pr$$(id)od", "deploy@prod:22:33", "ssh://deploy@prod:22/public"] {
+        let result = try parse_destination(s)
+        assert result.is_err()
+    }
+}
+
+test "target configuration permits partial values only at setup" {
+    let cfg = default_config()
+    validate_target(cfg, "pull", false)?
+    assert (try validate_target(cfg, "push", true)).is_err()
+    cfg.values.insert("push_destination", "staging")
+    cfg.values.insert("push_remote_path", "/srv/wp")
+    validate_target(cfg, "push", true)?
+    cfg.values.insert("push_port", "2222")
+    assert (try validate_target(cfg, "push", false)).is_err()
+    cfg.values.insert("pull_remote_path", "public")
+    assert (try validate_target(cfg, "pull", false)).is_err()
+    cfg.values.insert("pull_remote_path", "/path\nmore")
+    assert (try validate_target(cfg, "pull", false)).is_err()
+}
+
+test "clone credentials require complete values even on optional imports" {
+    let cfg = default_config()
+    validate_clone_db(cfg, false)?
+    assert (try validate_clone_db(cfg, true)).is_err()
+    cfg.values.insert("clone_db_prefix", "wp_")
+    assert (try validate_clone_db(cfg, false)).is_err()
+    for field in ["host", "name", "user", "password"] {
+        cfg.values.insert("clone_db_$field", "test")
+    }
+    validate_clone_db(cfg, true)?
+    cfg.values.insert("clone_db_prefix", "wp-")
+    assert (try validate_clone_db(cfg, true)).is_err()
+    cfg.values.insert("clone_db_prefix", "")
+    cfg.values.insert("clone_db_password", "line1\nline2")
+    assert (try validate_clone_db(cfg, true)).is_err()
+}
+
+test "only recognized database reset modes pass" {
+    let cfg = default_config()
+    for mode in ["", "database", "installation", "none"] {
+        cfg.values.insert("db_reset", mode.clone())
+        validate_reset(cfg)?
+    }
+    cfg.values.insert("db_reset", "all")
+    assert (try validate_reset(cfg)).is_err()
+}

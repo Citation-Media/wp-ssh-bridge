@@ -1,0 +1,84 @@
+namespace bridge
+
+priv service Platform {
+    fn text(key: str) -> str fails { HostError }
+    fn step(key: str, data: str) fails { HostError }
+}
+
+pub layer Platform.Live(lock: view std.sync.Mutex<Session>): Platform
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock } {
+    fn text(key: str) -> str fails { HostError } {
+        lock.with { mut s => session_text(s, key)? }
+    }
+    fn step(key: str, data: str) fails { HostError } {
+        lock.with { mut s => session_step(mut s, key, data)? }
+    }
+}
+
+priv fn session_text(s: Session, key: str) -> str needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    match key {
+        "plugin-list" => plugin_list()
+        "wp-root" => local_root(s)
+        "downloads" => download_dir(s)
+        "wp-output" | "file-info" | "plugins" | "tables" => s.output.clone()
+        "mounts" => local_mounts(s)
+        "transport" => if s.scp { "scp" } else { "rsync" }
+        "dump-commands" => std.json.encode(dump_parameters(s))
+        _ => fail HostError { message: "unknown session property $key" }
+    }
+}
+
+priv fn wp_call(s: Session, data: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let cmd = std.json.decode<WPCommand>(data) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid WP-CLI request" }
+    }
+    let output = try {
+        if cmd.side == "remote" { remote_wp(s, cmd)? } else { local_wp(s, cmd)? }
+    } catch {
+        HostError { message } => {
+            if !cmd.title.is_empty() { ui("error", "${cmd.title} failed: $message") }
+            fail HostError { message }
+        }
+    }
+    if !cmd.title.is_empty() { ui("success", if cmd.done.is_empty() { cmd.title } else { cmd.done }) }
+    if cmd.mode is "output" | "extensions-output" { output } else { "" }
+}
+
+priv fn session_step(mut s: Session, key: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock } fails { HostError } {
+    match key {
+        "success" | "info" | "warning" | "error" => ui(key, data)
+        "check-remote" => check_remote(mut s, data)?
+        "transport-pull" | "transport-push" => s.scp = scp_needed(s, if key == "transport-pull" { "pull" } else { "push" })
+        "push-connect" => {
+            ssh_open(mut s, "push")?
+            if !s.modes.contains("push") { detect_remote_wp(mut s, "push") catch { HostError { .. } => return } }
+        }
+        "read-target" | "read-prefix" | "url-state" | "url-source" | "stage" | "import" | "check-prefix" => stage_step(mut s, key, data)?
+        "clean" | "file-info" | "sync-files" => sync_step(mut s, key, data)?
+        "url-local" => s.output = local_url(s)
+        "target-url" | "cache-url" | "local-dump" | "lock-admin" | "url-cache" | "pseudonym-marker" | "url-query" => push_step(mut s, key, data)?
+        "source-config" => {
+            s.output = remote_tool(s, "pull", data, "details") catch {
+                HostError { message } => fail HostError { message: "could not read wp-config.php from the pull source: $message" }
+            }
+        }
+        "forget-output" => s.output = ""
+        "wordpress" => s.output = wp_call(s, data)?
+        "clear-divi" if data == "remote" => {
+            let path = "${remote_path(s.cfg, "push")}/wp-content/et-cache"
+            let output = remote_tool(s, "push", remote_divi(shell_word(path)), "details")?
+            s.output = if output.contains("cleared") { "cleared" } else { "" }
+        }
+        "placeholders" => media_step(s)
+        "check-local" | "check-wp-cli" | "warn-mounts" | "hooks" | "clear-divi" | "plugin-root" | "list-plugins" | "wp-plugins" => local_step(mut s, key, data)?
+        _ => database_step(mut s, key, data)?
+    }
+}
+
+priv fn release_session(move lock: std.sync.Mutex<Session>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, NativeIO } {
+    let s = std.sync.Mutex.into_inner(move lock)
+    stage_cleanup(s.stage)
+    ssh_close(s)
+}

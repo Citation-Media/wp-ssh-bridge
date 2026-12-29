@@ -1,0 +1,60 @@
+namespace bridge
+
+// Both --delete and the tar cleanup can erase existing files. Resolve
+// links before comparing, so aliases of "/" and $HOME are protected too.
+priv fn clean_destination(dest: str) -> str needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let path = std.sys.Fs.resolve(dest) catch {
+        std.sys.IoError { kind, .. } => fail local_io("stat", dest, kind)
+    }
+    if path.is_empty() || path == "/" || (try std.path.parent(path)).is_err() {
+        fail HostError { message: "refusing to empty filesystem root ${quoted(dest)}" }
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let home_path = std.sys.Fs.resolve(home) ?? std.path.normalize(home)
+        if home_path == path {
+            fail HostError { message: "refusing to empty home directory ${quoted(dest)}" }
+        }
+    }
+    path
+}
+
+priv fn clone_keep(binary: str) -> Vec<str> {
+    let keep: Vec<str> = [".git", ".ddev", ".wp-ssh", ".wp-ssh.yaml", "wp-config-ddev.php"]
+    let name = std.path.file_name(binary) ?? ""
+    if !name.is_empty() && name != "." && name != "/" && !keep.contains(name) { keep.push(name) }
+    keep.sort()
+    keep
+}
+
+priv fn sync_make_dir(dir: str) needs { std.sys.Fs } fails { HostError } {
+    ensure_project_dir(dir) catch { ConfigError { message } => fail HostError { message } }
+}
+
+priv fn clean_contents(dest: str, keep: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let dir = clean_destination(dest)?
+    sync_make_dir(dir)?
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => fail local_io("open", dir, kind)
+    }
+    for entry in entries {
+        if keep.contains(entry.name) { continue }
+        let child = std.path.join(dir, entry.name)
+        std.sys.Fs.remove_tree(child) catch {
+            std.sys.IoError { kind, .. } => fail local_io("remove", child, kind)
+        }
+    }
+}
+
+priv fn clean_target(s: Session) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    if !s.t.clone || !s.t.clean || !s.scp { fail HostError { message: "invalid clone cleanup request" } }
+    let dest = local_root(s)
+    let keep = clone_keep(std.sys.Process.self_path() ?? "wp-ssh-bridge")
+    ui("warning", "clean-target: emptying $dest before extract (preserved: ${std.text.join(keep, ", ")})")
+    clean_contents(dest, keep) catch {
+        HostError { message } => {
+            ui("error", "Clearing clone target failed: $message")
+            fail HostError { message }
+        }
+    }
+    ui("success", "Clone target cleared")
+}

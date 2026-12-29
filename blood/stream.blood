@@ -1,0 +1,30 @@
+namespace bridge
+
+priv fn filter_state(prefix: str, move spec: PseudonymizeSpec) -> FilterState needs { std.sys.Random } fails { HostError } {
+    let seed = std.crypto.SipKey.random() catch {
+        std.os.Errno { .. } => fail HostError { message: "could not initialize pseudonymization" }
+    }
+    let ids = Identities.new(spec.email_domain, spec.keep_user_ids) catch {
+        std.os.Errno { .. } => fail HostError { message: "could not initialize pseudonymization" }
+    }
+    let names = Names { seed }
+    let keep: Set<str> = Set.new()
+    for word in spec.keep_text {
+        keep.insert(word.clone())
+        names.protect(word)
+    }
+    names.publish()
+    FilterState { prefix: prefix.clone(), spec, ids, names, keep }
+}
+
+// A later push must recognize every completed pseudonymized database.
+priv fn export_marker(prefix: str, now: std.time.Timestamp) -> str {
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: now.ns - now.ns % 1000000000 })
+    "INSERT INTO `${prefix}options` (`option_name`, `option_value`, `autoload`) VALUES ('wp_ssh_bridge_pseudonymized', '$date', 'no') ON DUPLICATE KEY UPDATE `option_value` = VALUES(`option_value`);\n"
+}
+
+test "completed exports carry the push interlock at second resolution" {
+    let marker = export_marker("abc_", std.time.Timestamp { ns: 1234567890 })
+    assert marker.starts_with("INSERT INTO `abc_options`")
+    assert marker.contains("'wp_ssh_bridge_pseudonymized', '1970-01-01T00:00:01Z', 'no'")
+}

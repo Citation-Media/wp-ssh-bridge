@@ -1,0 +1,134 @@
+namespace bridge
+
+@derive(std.Json)
+priv struct MediaSite {
+    directory: str = ""
+    logos: Vec<str> = []
+    colors: Vec<str> = []
+    title: str = ""
+}
+
+priv struct MediaReport {
+    images: Vec<(str, i64, i64, bool)> = []
+    copies: Vec<str> = []
+    sites: Vec<MediaSite> = []
+}
+
+// The PHP helper emits each image as a compact four-element array.
+// Read only that array incrementally to avoid a second copy as JSON nodes.
+priv fn media_decode(source: view str) -> MediaReport from {} fails { std.json.Bad } {
+    let report = MediaReport {}
+    let cursor = std.json.Cursor.new(source)
+    loop {
+        let .Some(field) = cursor.next_field()? else { break }
+        if field.key_eq("sites") {
+            report.sites = field.value.decode<Vec<MediaSite>>()?
+        } else if field.key_eq("copies") {
+            report.copies = field.value.decode<Vec<str>>()?
+        } else if field.key_eq("images") {
+            let entries = field.value
+            loop {
+                let .Some(row) = entries.next_elem()? else { break }
+                report.images.push((row.index(0)?.as_str()?, row.index(1)?.as_i64()?,
+                    row.index(2)?.as_i64()?, row.index(3)?.as_bool()?))
+            }
+        }
+    }
+    if !cursor.at_end() {
+        fail std.json.Bad { at: cursor.offset(), expected: "end of media report", found: .Other }
+    }
+    report
+}
+
+priv fn media_report(raw: str) -> MediaReport fails { HostError } {
+    let marker = "wp-ssh-bridge:"
+    let lines = raw.split_views("\n")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let line = std.text.trim_view(lines[i])
+        if line.starts_with(marker) {
+            return media_decode(line[marker.len()..line.len()]) catch {
+                std.json.Bad { .. } => fail HostError { message: "the media report is not valid JSON" }
+            }
+        }
+    }
+    fail HostError { message: "WP-CLI returned no result" }
+}
+
+priv struct MediaPicture {
+    site: str
+    width: u64
+    height: u64
+    ext: str
+    shade: u64
+    clear: bool
+}
+
+priv fn media_site(path: str) -> str {
+    if !path.starts_with("sites/") { return "" }
+    let i: u64 = 6
+    while i < path.len() && std.text.is_ascii_digit(path.byte(i)) { i += 1 }
+    if i == 6 || i >= path.len() || path.byte(i) != '/' { return "" }
+    path[0..i+1].clone()
+}
+
+// WordPress adds an optional resize or scaling suffix before one or
+// two extensions. Use the same shade for every rendition of a photo.
+priv fn media_stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let end = name.len()
+    for _ in 0..2 {
+        let i = end
+        while i > 0 && std.text.is_ascii_alnum(name.byte(i - 1)) { i -= 1 }
+        if i == 0 || i == end || name.byte(i - 1) != '.' { break }
+        end = i - 1
+    }
+    if end == name.len() { return name }
+    if name[0..end].ends_with("-scaled") { return name[0..end-7].clone() }
+    let stop = end
+    if name[0..end].ends_with("@2x") { stop -= 3 }
+    let i = stop
+    while i > 0 && std.text.is_ascii_digit(name.byte(i - 1)) { i -= 1 }
+    if i < stop && i > 0 && name.byte(i - 1) == 'x' {
+        i -= 1
+        let split = i
+        while i > 0 && std.text.is_ascii_digit(name.byte(i - 1)) { i -= 1 }
+        if i > 0 && i < split && name.byte(i - 1) == '-' { end = i - 1 }
+    }
+    name[0..end].clone()
+}
+
+priv fn media_dimension(value: f64) -> u64 {
+    let step = if value < 100.0 { 1.0 } else if value < 400.0 { 5.0 }
+        else if value < 1000.0 { 10.0 } else { 50.0 }
+    let size = (std.f64.round(value / step) * step).to_u64()
+    if size == 0 { 1 } else { size }
+}
+
+priv fn media_picture(path: str, width: i64, height: i64, clear: bool) -> MediaPicture {
+    let ext = match media_ext(path) {
+        "jpeg" | "jpg" => "jpg",
+        "gif" if !clear => "gif",
+        "webp" => "webp",
+        "svg" => "svg",
+        _ => "png"
+    }
+    let unknown = width <= 0 || height <= 0
+    let w = if unknown { 1200.0 } else { width.to_f64() }
+    let h = if unknown { 800.0 } else { height.to_f64() }
+    let scale = std.f64.min(1.0, 2560.0 / std.f64.max(w, h))
+    let transparent = clear && ext != "jpg"
+    let shade: u64 = if transparent || ext == "svg" { 1 }
+        else { 1 + (std.hash.crc32(media_stem(path)) % 3).to_u64() }
+    MediaPicture {
+        site: media_site(path), width: media_dimension(w * scale), height: media_dimension(h * scale),
+        clear: transparent, shade, ext
+    }
+}
+
+priv fn media_name(p: MediaPicture) -> str {
+    let base = if p.site.is_empty() { "" } else { "site-${p.site[6..p.site.len()-1]}-" }
+    let kind = if p.clear { "clear" } else { "${p.shade}" }
+    "${base}${p.width}x${p.height}-$kind.${p.ext}"
+}

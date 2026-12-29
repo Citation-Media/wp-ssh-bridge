@@ -1,0 +1,96 @@
+namespace bridge
+
+@derive(Copy)
+priv struct JSONFrame { parent: PIIClass, closer: u8 }
+
+// Decode only a string with escapes. Classifying the decoded key matters
+// for escaped names, and a nested PHP value has byte counts in decoded text.
+priv fn json_field(data: [u8], mut at: u64, parent: PIIClass, key: bool, mut edits: ValueEdits,
+    ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions, mut stats: ScanStats, depth: u64)
+    -> PIIClass fails { std.Malformed } {
+    let start = at
+    let .Some(span) = std.json.scan_string_span(data, start, .Replace) else { fail std.Malformed { at } }
+    at = span.end
+    let raw = data[start+1..span.end-1]
+    let decoded = if span.has_escape {
+        let pos = start
+        std.json.get_str(data, mut pos) catch {
+            std.json.Bad { .. } => fail std.Malformed { at }
+        }
+    } else { "" }
+    let body: [u8] = if span.has_escape { decoded } else { raw }
+    let class = if key { child_class(parent, body) } else { parent }
+    let changed = if key {
+        structured_key(body, ids, names, keep, mut stats)
+    } else {
+        structured_value(class, body, ids, names, keep, opts, mut stats, depth)
+    }
+    if changed is .Some(bytes) {
+        if !std.bytes.eq(bytes, body) {
+            begin_value_edit(mut edits, data, start, span.end)
+            std.json.push_str(mut edits.out, std.text.from_utf8_slice(bytes)?)
+        }
+    }
+    class
+}
+
+// Track containers iteratively. Only changed tokens are re-encoded, so
+// field order, duplicate keys, whitespace and numeric formatting survive.
+priv fn scan_json(data: [u8], ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions,
+    mut stats: ScanStats, depth: u64) -> Option<Vec<u8>> fails { std.Malformed } {
+    let stack: Vec<JSONFrame> = []
+    let edits = ValueEdits {}
+    let at: u64 = 0
+    let after_value = false
+    while at < data.len() {
+        let class = PIIClass.None
+        if !stack.is_empty() {
+            let frame = stack[stack.len()-1]
+            if data[at] == frame.closer {
+                let _ = stack.pop() ?? frame
+                at = std.json.skip_ws(data, at + 1)
+                if stack.is_empty() {
+                    if at != data.len() { fail std.Malformed { at } }
+                    return finish_value_edits(move edits, data)
+                }
+                after_value = true
+                continue
+            }
+            if after_value {
+                if data[at] != ',' { fail std.Malformed { at } }
+                at = std.json.skip_ws(data, at + 1)
+            }
+            class = frame.parent
+            if frame.closer == '}' {
+                class = json_field(data, mut at, class, true, mut edits, ids, names, keep, opts, mut stats, depth)?
+                at = std.json.skip_ws(data, at)
+                if at >= data.len() || data[at] != ':' { fail std.Malformed { at } }
+                at = std.json.skip_ws(data, at + 1)
+            }
+            if at >= data.len() { fail std.Malformed { at } }
+        }
+        let c = data[at]
+        if c is '{' | '[' {
+            if stack.len() >= 10000 { fail std.Malformed { at } }
+            stack.push(JSONFrame { parent: class, closer: if c == '{' { '}' } else { ']' } })
+            after_value = false
+            at += 1
+        } else {
+            if c == '"' {
+                let _ = json_field(data, mut at, class, false, mut edits, ids, names, keep, opts, mut stats, depth)?
+            } else {
+                let start = at
+                std.json.skip_value(data, mut at) catch { std.json.Bad { .. } => fail std.Malformed { at } }
+                if !opts.emails_only && class != .None && class != .Version &&
+                    (c == '-' || scan_digit(c)) && at-start >= 5 {
+                    begin_value_edit(mut edits, data, start, at)
+                    edits.out.push_byte('0')
+                    stats.other += 1
+                }
+            }
+            after_value = true
+        }
+        at = std.json.skip_ws(data, at)
+    }
+    fail std.Malformed { at }
+}

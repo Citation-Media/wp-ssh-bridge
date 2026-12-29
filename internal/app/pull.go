@@ -590,13 +590,9 @@ func updateWPConfigURLConstantsContents(contents string, values wpConfigURLConst
 	}
 	insertions := []string{}
 	for _, define := range defines {
-		if define.value == "" {
-			contents = removeWPConfigDefine(contents, define.name)
-			continue
-		}
-		updated, replaced := replaceWPConfigDefine(contents, define.name, define.value)
-		if replaced {
-			contents = updated
+		var replaced bool
+		contents, replaced = replaceWPConfigDefine(contents, define.name, define.value)
+		if replaced || define.value == "" {
 			continue
 		}
 		insertions = append(insertions, wpConfigDefineLine(define.name, define.value))
@@ -604,25 +600,57 @@ func updateWPConfigURLConstantsContents(contents string, values wpConfigURLConst
 	if len(insertions) == 0 {
 		return contents
 	}
-	snippet := "\n" + strings.Join(insertions, "")
-	stopEditing := regexp.MustCompile(`\n\s*/\* That(?:\\'|'|\x{2019})s all, stop editing! Happy publishing\. \*/`)
-	if loc := stopEditing.FindStringIndex(contents); loc != nil {
-		return contents[:loc[0]] + snippet + contents[loc[0]:]
+	return insertWPConfigSnippet(contents, strings.Join(insertions, ""))
+}
+
+// replaceWPConfigDefine edits complete statements only. A quoted password can
+// contain ");" or an entire line resembling a second define. An empty value
+// removes the statement (an empty PHP string is represented by two quotes).
+func replaceWPConfigDefine(contents, name, value string) (string, bool) {
+	var out strings.Builder
+	last, limit := 0, phpCloseTag(contents)
+	for i := 0; i < limit; {
+		if next, _ := skipPHPToken(contents[:limit], i); next > i {
+			i = next
+			continue
+		}
+		if contents[i] != 'd' && contents[i] != 'D' {
+			i++
+			continue
+		}
+		match := phpDefineStart.FindStringSubmatch(contents[i:limit])
+		if match == nil || match[1] != name {
+			i++
+			continue
+		}
+		line := strings.LastIndexByte(contents[:i], '\n') + 1
+		if strings.Trim(contents[line:i], " \t") != "" {
+			i++
+			continue
+		}
+		end := phpValueEnd(contents[:limit], i+len(match[0]), ')')
+		if end == limit {
+			break
+		}
+		rest := strings.TrimLeft(contents[end+1:limit], " \t")
+		if !strings.HasPrefix(rest, ";") {
+			i = end + 1
+			continue
+		}
+		rest = strings.TrimLeft(rest[1:], " \t")
+		rest = strings.TrimPrefix(strings.TrimPrefix(rest, "\r"), "\n")
+		out.WriteString(contents[last:line])
+		if value != "" {
+			out.WriteString(wpConfigDefineLine(name, value))
+		}
+		last = limit - len(rest)
+		i = last
 	}
-	return strings.TrimRight(contents, "\r\n") + snippet
-}
-
-func removeWPConfigDefine(contents string, name string) string {
-	pattern := regexp.MustCompile(`(?m)^[ \t]*define\(\s*['"]` + regexp.QuoteMeta(name) + `['"]\s*,\s*.*?\);[ \t]*(?:\r?\n)?`)
-	return pattern.ReplaceAllString(contents, "")
-}
-
-func replaceWPConfigDefine(contents string, name string, value string) (string, bool) {
-	pattern := regexp.MustCompile(`(?m)^[ \t]*define\(\s*['"]` + regexp.QuoteMeta(name) + `['"]\s*,\s*.*?\);[ \t]*(?:\r?\n)?`)
-	if !pattern.MatchString(contents) {
+	if last == 0 {
 		return contents, false
 	}
-	return pattern.ReplaceAllLiteralString(contents, wpConfigDefineLine(name, value)), true
+	out.WriteString(contents[last:])
+	return out.String(), true
 }
 
 func wpConfigDefineLine(name string, value string) string {
@@ -650,7 +678,10 @@ func (a *App) applyCloneWPConfig(projectRoot string, cfg Config) error {
 		return err
 	}
 
-	updated := updateWPConfigDBCredentialsContents(string(contents), cfg)
+	updated, err := updateWPConfigDBCredentialsContents(string(contents), cfg)
+	if err != nil {
+		return err
+	}
 	if updated == string(contents) {
 		return nil
 	}
@@ -660,7 +691,16 @@ func (a *App) applyCloneWPConfig(projectRoot string, cfg Config) error {
 }
 
 // updateWPConfigDBCredentialsContents is pure so clone config rewrites are testable.
-func updateWPConfigDBCredentialsContents(contents string, cfg Config) string {
+func updateWPConfigDBCredentialsContents(contents string, cfg Config) (string, error) {
+	start := strings.TrimLeft(strings.TrimPrefix(contents, "\ufeff"), " \t\r\n")
+	if !strings.HasPrefix(start, "<?php") || (len(start) > 5 && !strings.ContainsRune(" \t\r\n", rune(start[5]))) {
+		return "", errors.New("wp-config.php must start with a PHP opening tag to write clone credentials")
+	}
+	// Replacement must respect the same boundary as insertion. A define
+	// after the closing tag is plain text, even if it looks like PHP.
+	end := phpCloseTag(contents)
+	tail := contents[end:]
+	contents = contents[:end]
 	defines := []struct {
 		name  string
 		value string
@@ -688,10 +728,10 @@ func updateWPConfigDBCredentialsContents(contents string, cfg Config) string {
 			insertions = append(insertions, wpConfigTablePrefixLine(phpStringLiteral(cfg.CloneDBPrefix)))
 		}
 	}
-	if len(insertions) == 0 {
-		return contents
+	if len(insertions) > 0 {
+		contents = insertWPConfigSnippet(contents, strings.Join(insertions, ""))
 	}
-	return insertWPConfigSnippet(contents, strings.Join(insertions, ""))
+	return contents + tail, nil
 }
 
 func replaceWPConfigTablePrefix(contents string, value string) (string, bool) {
@@ -706,13 +746,40 @@ func wpConfigTablePrefixLine(value string) string {
 	return "$table_prefix = " + value + ";\n"
 }
 
+func phpCloseTag(contents string) int {
+	// Missing clone credentials must never be emitted as plain text after
+	// a closing PHP tag. Ignore tags inside strings and block comments. In
+	// PHP a closing tag does end a single-line comment.
+	end := len(contents)
+	for i := 0; i < len(contents); {
+		if strings.HasPrefix(contents[i:], "?>") {
+			end = i
+			break
+		}
+		next, comment := skipPHPToken(contents, i)
+		if comment && !strings.HasPrefix(contents[i:], "/*") {
+			if tag := strings.Index(contents[i:next], "?>"); tag >= 0 {
+				end = i + tag
+				break
+			}
+		}
+		if next > i {
+			i = next
+		} else {
+			i++
+		}
+	}
+	return end
+}
+
 func insertWPConfigSnippet(contents string, snippet string) string {
 	snippet = "\n" + snippet
+	end := phpCloseTag(contents)
 	stopEditing := regexp.MustCompile(`\n\s*/\* That(?:\\'|'|\x{2019})s all, stop editing! Happy publishing\. \*/`)
-	if loc := stopEditing.FindStringIndex(contents); loc != nil {
+	if loc := stopEditing.FindStringIndex(contents[:end]); loc != nil {
 		return contents[:loc[0]] + snippet + contents[loc[0]:]
 	}
-	return strings.TrimRight(contents, "\r\n") + snippet
+	return strings.TrimRight(contents[:end], "\r\n") + snippet + contents[end:]
 }
 
 // sanitizeWPConfig removes production DB constants and adds DDEV-safe settings.
@@ -747,13 +814,7 @@ func sanitizeWPConfigContents(contents string) string {
 	if envType.MatchString(contents) {
 		contents = envType.ReplaceAllString(contents, "define('WP_ENVIRONMENT_TYPE', 'development');")
 	} else {
-		snippet := "\ndefine('WP_ENVIRONMENT_TYPE', 'development');\n"
-		stopEditing := regexp.MustCompile(`\n\s*/\* That(?:\\'|'|\x{2019})s all, stop editing! Happy publishing\. \*/`)
-		if loc := stopEditing.FindStringIndex(contents); loc != nil {
-			contents = contents[:loc[0]] + snippet + contents[loc[0]:]
-		} else {
-			contents = strings.TrimRight(contents, "\r\n") + snippet
-		}
+		contents = insertWPConfigSnippet(contents, wpConfigDefineLine("WP_ENVIRONMENT_TYPE", "'development'"))
 	}
 
 	return contents
@@ -764,8 +825,8 @@ func ensureDDEVConfigIncludeAtTop(contents string) string {
 		return contents
 	}
 
-	openingTag := regexp.MustCompile(`(?s)\A(\s*<\?php[^\r\n]*(?:\r?\n)?)`)
-	if loc := openingTag.FindStringSubmatchIndex(contents); loc != nil {
+	openingTag := regexp.MustCompile(`(?s)\A(\x{FEFF}?\s*<\?php[^\r\n]*(?:\r?\n)?)`)
+	if loc := openingTag.FindStringSubmatchIndex(contents[:phpCloseTag(contents)]); loc != nil {
 		prefix := contents[:loc[3]]
 		if !strings.HasSuffix(prefix, "\n") {
 			prefix += "\n"

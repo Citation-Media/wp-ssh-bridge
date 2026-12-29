@@ -1,0 +1,134 @@
+namespace bridge
+
+// Octets in network order. The end offset is zero on a malformed address.
+priv fn scan_octets(s: [u8], at: u64) -> (u64, u64) {
+    let i = at
+    let bits: u64 = 0
+    for k in 0..4 {
+        let start = i
+        let v: u64 = 0
+        while i < s.len() && i - start < 3 && scan_digit(s[i]) {
+            v = v * 10 + (s[i] - '0').to_u64()
+            i += 1
+        }
+        if i == start || v > 255 || (s[start] == '0' && i - start > 1) { return (0, 0) }
+        bits = (bits << 8) | v
+        if k < 3 {
+            if i == s.len() || s[i] != '.' { return (0, 0) }
+            i += 1
+        }
+    }
+    (i, bits)
+}
+
+priv fn scan_public_v4(bits: u64) -> bool {
+    let a = bits >> 24
+    let b = (bits >> 16) & 255
+    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+    if a == 172 && b >= 16 && b <= 31 { return false }
+    if a == 192 && b == 168 { return false }
+    if a == 169 && b == 254 { return false }
+    (bits >> 8) != 0xc00002
+}
+
+priv fn scan_ipv4(s: [u8], at: u64) -> u64 {
+    let (end, bits) = scan_octets(s, at)
+    if end == 0 || !scan_number_end(s, end, true) || !scan_public_v4(bits) { return 0 }
+    // Avoid changing application versions and product strings in settings.
+    if bits >> 24 < 100 && ((bits >> 16) & 255) < 10 && ((bits >> 8) & 255) < 10 &&
+        (bits & 255) < 10 { return 0 }
+    if at > 1 && s[at - 1] == '/' {
+        let j = at - 1
+        while j > 0 && at - 1 - j < 32 && scan_alpha(s[j - 1]) { j -= 1 }
+        if j < at - 1 && (j == 0 || s[j - 1] != '.') { return 0 }
+    }
+    if scan_label(s, at, true) { return 0 }
+    end
+}
+
+// Expand one optional :: gap and an optional dotted IPv4 tail into the
+// eight words. This also handles hexadecimal IPv4-mapped addresses.
+priv fn scan_v6_kind(s: [u8]) -> ScanKind {
+    let words: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let n: u64 = 0
+    let gap: u64 = 9
+    let i: u64 = 0
+    if s.len() >= 2 && s[0] == ':' && s[1] == ':' {
+        gap = 0
+        i = 2
+    }
+    while i < s.len() {
+        if n == 8 { return .None }
+        let start = i
+        let value: u64 = 0
+        while i < s.len() && scan_hex(s[i]) < 16 {
+            if i - start == 4 { return .None }
+            value = (value << 4) | scan_hex(s[i])
+            i += 1
+        }
+        if start == i { return .None }
+        if i < s.len() && s[i] == '.' {
+            if n > 6 { return .None }
+            let (end, bits) = scan_octets(s, start)
+            if end != s.len() { return .None }
+            words[n] = bits >> 16
+            words[n + 1] = bits & 65535
+            n += 2
+            break
+        }
+        words[n] = value
+        n += 1
+        if i == s.len() { break }
+        if s[i] != ':' || i + 1 == s.len() { return .None }
+        i += 1
+        if s[i] == ':' {
+            if gap != 9 { return .None }
+            gap = n
+            i += 1
+        }
+    }
+    if gap != 9 {
+        if n == 8 { return .None }
+        let j = n
+        while j > gap {
+            j -= 1
+            words[j + 8 - n] = words[j]
+            words[j] = 0
+        }
+    } else if n != 8 { return .None }
+    let head = words[0] | words[1] | words[2] | words[3] | words[4]
+    if head == 0 && words[5] == 65535 {
+        if scan_public_v4((words[6] << 16) | words[7]) { return .MappedIPv4 }
+        return .None
+    }
+    if head == 0 && words[5] == 0 && words[6] == 0 && words[7] <= 1 { return .None }
+    if (words[0] & 0xfe00) == 0xfc00 || (words[0] & 0xffc0) == 0xfe80 ||
+        (words[0] & 0xff00) == 0xff00 { return .None }
+    if s.len() >= 9 && std.slice.eq(s[0..9], b"2001:db8:") { return .None }
+    .IPv6
+}
+
+priv fn scan_ipv6(s: [u8], i: u64, copied: u64) -> ScanHit {
+    let lo = i
+    while lo > copied && i - lo < 39 && (s[lo - 1] == ':' || scan_hex(s[lo - 1]) < 16) { lo -= 1 }
+    let hi = i
+    while hi < s.len() && hi - i < 45 && ((s[hi] is ':' | '.') || scan_hex(s[hi]) < 16) { hi += 1 }
+    while hi > i && s[hi - 1] == '.' { hi -= 1 }
+    if hi - lo < 7 || (lo > 0 && scan_word(s[lo - 1])) || (hi < s.len() && scan_word(s[hi])) {
+        return ScanHit {}
+    }
+    let colons: u64 = 0
+    let compressed = false
+    let digit = false
+    for j in lo..hi {
+        if s[j] == ':' {
+            colons += 1
+            if j > lo && s[j - 1] == ':' { compressed = true }
+        }
+        if scan_digit(s[j]) { digit = true }
+    }
+    if !digit || colons < 2 || (colons != 7 && !compressed) { return ScanHit {} }
+    let kind = scan_v6_kind(s[lo..hi])
+    if kind == .None { return ScanHit { next: hi } }
+    scan_hit(kind, lo, hi)
+}

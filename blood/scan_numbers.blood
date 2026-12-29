@@ -1,0 +1,175 @@
+namespace bridge
+
+// Counts include earlier groups, so stopping at a shorter valid prefix
+// never needs a second walk over the number.
+priv struct ScanGroups {
+    ends: [u64; 8] = [0,0,0,0,0,0,0,0]
+    digits: [u64; 8] = [0,0,0,0,0,0,0,0]
+    count: u64 = 0
+    dot: bool = false
+    slash: bool = false
+    paren: bool = false
+}
+
+priv fn scan_groups(s: [u8], at: u64) -> ScanGroups {
+    let g = ScanGroups {}
+    let i = at
+    let digits: u64 = 0
+    while g.count < 8 && i - at < 40 {
+        let start = i
+        while i < s.len() && scan_digit(s[i]) { i += 1 }
+        if start == i { break }
+        digits += i - start
+        g.ends[g.count] = i
+        g.digits[g.count] = digits
+        g.count += 1
+        let sep = i
+        while i < s.len() && i - sep < 4 && (s[i] is ' ' | '-' | '/' | '.' | '(' | ')') { i += 1 }
+        if i == sep || i == s.len() || !scan_digit(s[i]) { break }
+        for k in sep..i {
+            if s[k] == '.' { g.dot = true }
+            if s[k] == '/' { g.slash = true }
+            if s[k] is '(' | ')' { g.paren = true }
+        }
+    }
+    g
+}
+
+priv fn scan_number_end(s: [u8], i: u64, ip: bool) -> bool {
+    if i >= s.len() { return true }
+    if scan_word(s[i]) || (!ip && s[i] == '_') { return false }
+    !(s[i] == '.' && i + 1 < s.len() && scan_digit(s[i + 1]))
+}
+
+priv fn scan_longest(s: [u8], g: ScanGroups, low: u64, high: u64) -> u64 {
+    let k = g.count
+    while k > 0 {
+        k -= 1
+        if g.digits[k] >= low && g.digits[k] <= high && scan_number_end(s, g.ends[k], false) {
+            return g.ends[k]
+        }
+    }
+    0
+}
+
+priv fn scan_prefixed_phone(s: [u8], i: u64) -> ScanHit {
+    if i + 1 >= s.len() || !scan_digit(s[i + 1]) || (s[i] == '+' && s[i + 1] == '0') ||
+        !scan_word_starts_at(s, i) { return ScanHit {} }
+    let g = scan_groups(s, i + 1)
+    if s[i] == '(' && (g.count < 2 || !g.paren || g.digits[0] < 2 || g.digits[0] > 6) {
+        return ScanHit {}
+    }
+    let end = scan_longest(s, g, 8, 15)
+    if end == 0 { return ScanHit {} }
+    scan_hit(.Phone, i, end)
+}
+
+// The two callers use the same delimiters in labels like Tel.: or PHP/.
+priv fn scan_label(s: [u8], i: u64, version: bool) -> bool {
+    let j = i
+    while j > 0 && i - j < 6 && (s[j - 1] is ' ' | ':' | '.' | '=' | '/' | '"' | '\'' | '+' | '(' | ')' | '>' | '\t') {
+        j -= 1
+    }
+    let end = j
+    while j > 0 && end - j < 16 && scan_alpha(s[j - 1]) { j -= 1 }
+    if j == end || (j > 0 && scan_word(s[j - 1])) { return false }
+    let w = s[j..end]
+    if version {
+        return scan_equal_fold(w, "version") || scan_equal_fold(w, "ver") || scan_equal_fold(w, "v") ||
+            scan_equal_fold(w, "wordpress") || scan_equal_fold(w, "php") || scan_equal_fold(w, "mysql") ||
+            scan_equal_fold(w, "mariadb") || scan_equal_fold(w, "build") || scan_equal_fold(w, "release") ||
+            scan_equal_fold(w, "woocommerce")
+    }
+    scan_equal_fold(w, "tel") || scan_equal_fold(w, "telefon") || scan_equal_fold(w, "telephone") ||
+        scan_equal_fold(w, "phone") || scan_equal_fold(w, "mobile") || scan_equal_fold(w, "mobil") ||
+        scan_equal_fold(w, "handy") || scan_equal_fold(w, "fax") || scan_equal_fold(w, "fon") ||
+        scan_equal_fold(w, "whatsapp") || scan_equal_fold(w, "rufnummer") || scan_equal_fold(w, "telefonnummer") ||
+        scan_equal_fold(w, "mobilnummer") || scan_equal_fold(w, "cell") || scan_equal_fold(w, "call")
+}
+
+priv fn scan_luhn(s: [u8]) -> bool {
+    let sum: u64 = 0
+    let twice = false
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if !scan_digit(s[i]) { continue }
+        let d = (s[i] - '0').to_u64()
+        if twice {
+            d *= 2
+            if d > 9 { d -= 9 }
+        }
+        sum += d
+        twice = !twice
+    }
+    sum % 10 == 0
+}
+
+priv fn scan_number(s: [u8], i: u64) -> ScanHit {
+    let boundary = i == 0 || scan_escape_before(s, i)
+    if !boundary && (scan_word(s[i - 1]) || s[i - 1] == '.') { return ScanHit {} }
+    let ip = scan_ipv4(s, i)
+    if ip != 0 { return scan_hit(.IPv4, i, ip) }
+    if !boundary && (s[i - 1] is '_' | '-' | '#' | '$') { return ScanHit {} }
+    let g = scan_groups(s, i)
+    let miss = ScanHit { next: g.ends[0] }
+    if g.digits[g.count - 1] < 6 { return miss }
+    if s[i] >= '3' && s[i] <= '6' && !g.dot && !g.slash && !g.paren {
+        let k = g.count
+        while k > 0 {
+            k -= 1
+            if g.digits[k] >= 14 && g.digits[k] <= 19 && scan_number_end(s, g.ends[k], false) &&
+                scan_luhn(s[i..g.ends[k]]) { return scan_hit(.Card, i, g.ends[k]) }
+        }
+    }
+    if scan_label(s, i, false) {
+        let end = scan_longest(s, g, 6, 15)
+        if end > 0 { return scan_hit(.Phone, i, end) }
+    }
+    let first = g.digits[0]
+    let end: u64 = 0
+    if s[i] == '0' && first >= 3 && g.count >= 2 {
+        if s[i + 1] == '0' && s[i + 2] != '0' {
+            end = scan_longest(s, g, 10, 15)
+        } else if s[i + 1] != '0' && first <= 6 && !g.dot {
+            end = scan_longest(s, g, 8, 13)
+        }
+    } else if g.count == 3 && first == 3 && g.digits[1] == 6 && g.digits[2] == 10 &&
+        s[i] >= '2' && !g.dot && !g.slash && !g.paren && scan_number_end(s, g.ends[2], false) {
+        end = g.ends[2]
+    }
+    if end == 0 { return miss }
+    scan_hit(.Phone, i, end)
+}
+
+@inline
+priv fn scan_iban_digit(rem: u64, c: u8) -> u64 {
+    if scan_digit(c) { return (rem * 10 + (c - '0').to_u64()) % 97 }
+    (rem * 100 + (c - 'A').to_u64() + 10) % 97
+}
+
+// Keep a running remainder for the part after the four check characters.
+// A candidate terminator needs only those four extra steps.
+priv fn scan_iban(s: [u8], at: u64) -> ScanHit {
+    if s.len() - at < 15 || s[at + 1] < 'A' || s[at + 1] > 'Z' ||
+        !scan_digit(s[at + 2]) || !scan_digit(s[at + 3]) || !scan_word_starts_at(s, at) { return ScanHit {} }
+    let i = at + 4
+    let count: u64 = 4
+    let best: u64 = 0
+    let rem: u64 = 0
+    while i < s.len() && count < 34 {
+        let c = s[i]
+        i += 1
+        if c == ' ' && i < s.len() && scan_alnum(s[i]) { continue }
+        if !scan_digit(c) && !(c >= 'A' && c <= 'Z') { break }
+        rem = scan_iban_digit(rem, c)
+        count += 1
+        if count >= 15 && (i == s.len() || !scan_alnum(s[i])) {
+            let check = rem
+            for j in at..at + 4 { check = scan_iban_digit(check, s[j]) }
+            if check == 1 { best = i }
+        }
+    }
+    if best == 0 { return ScanHit {} }
+    scan_hit(.IBAN, at, best)
+}

@@ -99,6 +99,18 @@ EOF
 }
 
 build_cli() {
+    # Exercise the exact candidate being compared. A host build must also
+    # run in the Linux test image, including its libc and CPU requirements.
+    if [ -n "${WPSB_E2E_BINARY:-}" ]; then
+        [ -x "$WPSB_E2E_BINARY" ] || die "WPSB_E2E_BINARY must name an executable"
+        log "Staging $WPSB_E2E_BINARY for the host and Linux containers"
+        mkdir -p "$STATE/bin/linux"
+        for dir in "$STATE/bin" "$STATE/bin/linux"; do
+            install -m 755 "$WPSB_E2E_BINARY" "$dir/wp-ssh-bridge.new"
+            mv "$dir/wp-ssh-bridge.new" "$dir/wp-ssh-bridge"
+        done
+        return
+    fi
     command -v go > /dev/null || die "go is required to build the CLI"
     local arch commit ldflags
     arch=$(docker version --format '{{.Server.Arch}}')

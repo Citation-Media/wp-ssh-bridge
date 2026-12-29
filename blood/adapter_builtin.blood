@@ -1,0 +1,304 @@
+namespace bridge
+
+// Lookup tables and name sources must precede the free text that refers
+// to them. The exporter expands @people using the source schema.
+pub fn pseudonymize_dump_order() -> Vec<str> {
+    [
+        "users", "usermeta", "terms",
+        "wc_customer_lookup", "wc_orders", "wc_order_addresses",
+        "edd_customers", "edd_orders", "edd_customer_addresses", "edd_order_addresses",
+        "@people", "comments", "options", "sitemeta", "posts", "postmeta",
+    ]
+}
+
+pub fn pseudonymize_schema_only_tables(spec: PseudonymizeSpec) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in spec.tables.keys() {
+        let rule = spec.tables.get(name) ?? continue
+        if rule.drop { names.push(name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn strategies(entries: Vec<(str, str)>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for (column, strategy) in entries { out.insert(column.clone(), strategy.clone()) }
+    out
+}
+
+priv fn add_table(mut spec: PseudonymizeSpec, move rule: TableRule) {
+    let name = rule.name.clone()
+    spec.tables.insert(move name, move rule)
+}
+
+priv fn protect_columns(mut spec: PseudonymizeSpec, table: str, columns: Vec<str>) {
+    let names = spec.protected.remove(table) ?? Set.new()
+    for column in columns { names.insert(column.clone()) }
+    spec.protected.insert(table.clone(), move names)
+}
+
+priv fn standard_meta(object: str) -> MetaRule {
+    MetaRule { object_column: object.clone(), keep_patterns: [.CoarseLocation], sensitive_pattern: .Personal }
+}
+
+priv fn address_columns() -> Map<str, str> {
+    strategies([
+        ("first_name", "first_name"), ("last_name", "last_name"), ("company", "company"),
+        ("address_1", "street"), ("address_2", "blank"), ("city", "city"),
+        ("postcode", "postcode"), ("email", "email"), ("phone", "phone"),
+    ])
+}
+
+// WooCommerce uses the same fields in user meta and legacy orders.
+priv fn person_address_keys(mut keys: Map<str, str>, prefix: str) {
+    let address = address_columns()
+    for field in address.keys() {
+        let strategy = address.get(field) ?? continue
+        keys.insert("${prefix}billing_$field", strategy.clone())
+        keys.insert("${prefix}shipping_$field", strategy.clone())
+    }
+}
+
+// Shared core tables include the extensions from both shop adapters.
+// Keeping the rules together makes the precedence visible at each table.
+priv fn wordpress_tables(mut spec: PseudonymizeSpec) {
+    protect_columns(mut spec, "posts", [
+        "post_type", "post_status", "post_name", "guid", "post_mime_type", "comment_status", "ping_status",
+    ])
+    protect_columns(mut spec, "comments", ["comment_type", "comment_approved"])
+    protect_columns(mut spec, "terms", ["name", "slug"])
+    protect_columns(mut spec, "term_taxonomy", ["taxonomy"])
+
+    add_table(mut spec, TableRule {
+        name: "users", global: true, register_users: true,
+        identity: .Some(IdentityRule { user_column: "ID" }),
+        columns: strategies([
+            ("user_login", "login"), ("user_nicename", "login"), ("user_email", "email"),
+            ("display_name", "full_name"), ("user_pass", "password"), ("user_url", "blank"),
+            ("user_activation_key", "blank"),
+        ]),
+    })
+    let users = standard_meta("user_id")
+    users.keys = strategies([
+        ("first_name", "first_name"), ("last_name", "last_name"), ("nickname", "login"), ("description", "text"),
+    ])
+    person_address_keys(mut users.keys, "")
+    users.drop_keys = ["session_tokens", "_application_passwords", "community-events-location"]
+    users.drop_patterns = [.WooCart]
+    add_table(mut spec, TableRule {
+        name: "usermeta", global: true, meta: .Some(move users),
+        identity: .Some(IdentityRule { user_column: "user_id", row_column: "user_id" }),
+    })
+    add_table(mut spec, TableRule {
+        name: "comments",
+        identity: .Some(IdentityRule { user_column: "user_id", email_column: "comment_author_email" }),
+        name_skip: .Some(RuleCondition { column: "comment_type", values: ["pingback", "trackback"] }),
+        columns: strategies([
+            ("comment_author", "full_name"), ("comment_author_email", "email"),
+            ("comment_author_url", "blank"), ("comment_author_IP", "ip"),
+            ("comment_agent", "user_agent"), ("comment_content", "text"),
+        ]),
+    })
+    let comments = standard_meta("comment_id")
+    comments.drop_patterns = [.Akismet]
+    add_table(mut spec, TableRule { name: "commentmeta", meta: .Some(move comments) })
+    add_table(mut spec, TableRule { name: "terms", phrases: ["name"] })
+    post_tables(mut spec)
+    options_tables(mut spec)
+    add_table(mut spec, TableRule {
+        name: "signups", global: true, identity: .Some(IdentityRule { email_column: "user_email" }),
+        columns: strategies([
+            ("user_login", "login"), ("user_email", "email"), ("activation_key", "token"), ("meta", "blank"),
+        ]),
+    })
+    add_table(mut spec, TableRule {
+        name: "registration_log", global: true, identity: .Some(IdentityRule { email_column: "email" }),
+        columns: strategies([("email", "email"), ("IP", "ip")]),
+    })
+}
+
+priv fn private_posts(types: Vec<str>) -> CollectRule {
+    CollectRule {
+        map_name: "private_posts", id_column: "ID",
+        where: .Some(RuleCondition { column: "post_type", values: types.clone() }),
+    }
+}
+
+priv fn post_tables(mut spec: PseudonymizeSpec) {
+    let orders: Vec<str> = ["shop_order", "shop_order_refund", "shop_order_placehold", "shop_subscription"]
+    add_table(mut spec, TableRule {
+        name: "posts", identity: .Some(IdentityRule { row_column: "ID" }),
+        collect: [private_posts(["user_request"]), private_posts(orders), private_posts(["edd_payment", "edd_log"])],
+        conditions: [
+            RuleCondition {
+                column: "post_type", values: ["user_request"],
+                columns: strategies([
+                    ("post_title", "email"), ("post_name", "token"), ("post_content", "blank"), ("post_excerpt", "blank"),
+                ]),
+            },
+            RuleCondition { column: "post_type", values: orders, columns: strategies([("post_excerpt", "blank")]) },
+        ],
+    })
+
+    // Public content can contain a store's own address. Only blank
+    // sensitive keys on private records, including legacy shop orders.
+    let posts = standard_meta("post_id")
+    posts.sensitive_only_in_map = "private_posts"
+    posts.protect_keys = [
+        "_wp_attached_file", "_wp_attachment_metadata", "_wp_page_template", "_thumbnail_id",
+        "_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_wp_trash_meta_status",
+        "_wp_trash_meta_time", "_sku", "_global_unique_id", "_product_attributes", "_downloadable_files",
+        "_product_image_gallery", "_children", "_upsell_ids", "_crosssell_ids", "_product_version",
+        "edd_sku", "edd_download_files", "edd_variable_prices",
+    ]
+    posts.protect_patterns = [.MenuItem, .Attribute]
+    posts.keys = strategies([
+        ("_customer_ip_address", "ip"), ("_customer_user_agent", "user_agent"),
+        ("_billing_address_index", "blank"), ("_shipping_address_index", "blank"),
+        ("_transaction_id", "token"), ("_payment_tokens", "blank"), ("_customer_note", "blank"),
+    ])
+    person_address_keys(mut posts.keys, "_")
+    add_table(mut spec, TableRule {
+        name: "postmeta", meta: .Some(move posts), identity: .Some(IdentityRule { row_column: "post_id" }),
+    })
+}
+
+priv fn options_tables(mut spec: PseudonymizeSpec) {
+    // Drop cached responses, shop sessions and payment gateway settings.
+    add_table(mut spec, TableRule {
+        name: "options",
+        meta: .Some(MetaRule {
+            key_column: "option_name", value_column: "option_value",
+            keys: strategies([("admin_email", "email"), ("new_admin_email", "email")]),
+            drop_patterns: [.Transient, .WooSession, .WooGateway], sensitive_pattern: .Credential,
+            protect_keys: [
+                "siteurl", "home", "blogname", "blogdescription", "template", "stylesheet",
+                "active_plugins", "permalink_structure", "category_base", "tag_base", "rewrite_rules",
+                "sidebars_widgets", "db_version", "initial_db_version", "WPLANG", "timezone_string",
+                "date_format", "time_format", "upload_path", "upload_url_path",
+                "woocommerce_store_address", "woocommerce_store_address_2", "woocommerce_store_city",
+                "woocommerce_store_postcode", "woocommerce_default_country", "woocommerce_currency",
+                "woocommerce_version", "woocommerce_db_version",
+            ],
+            protect_patterns: [.UserRoles], phrase_keys: ["blogname"],
+        }),
+    })
+    add_table(mut spec, TableRule {
+        name: "sitemeta", global: true,
+        meta: .Some(MetaRule {
+            keys: strategies([("admin_email", "email"), ("new_admin_email", "email"), ("site_admins", "logins")]),
+            drop_patterns: [.SiteTransient], sensitive_pattern: .Credential,
+            protect_keys: ["site_name", "siteurl", "active_sitewide_plugins"], phrase_keys: ["site_name"],
+        }),
+    })
+}
+
+priv fn remember_person(table: str) -> CollectRule {
+    CollectRule { map_name: table.clone(), id_column: "id", store_identity: true }
+}
+
+priv fn linked_person(column: str, table: str) -> Option<IdentityRule> {
+    .Some(IdentityRule { link_column: column.clone(), link_map: table.clone(), row_column: column.clone() })
+}
+
+priv fn woocommerce_tables(mut spec: PseudonymizeSpec) {
+    protect_columns(mut spec, "wc_product_meta_lookup", ["sku", "global_unique_id"])
+    protect_columns(mut spec, "woocommerce_attribute_taxonomies", ["attribute_name", "attribute_label"])
+    protect_columns(mut spec, "woocommerce_order_items", ["order_item_type"])
+    add_table(mut spec, TableRule {
+        name: "wc_orders", identity: .Some(IdentityRule { user_column: "customer_id", email_column: "billing_email" }),
+        collect: [remember_person("wc_orders")],
+        columns: strategies([
+            ("billing_email", "email"), ("ip_address", "ip"), ("user_agent", "user_agent"),
+            ("customer_note", "blank"), ("transaction_id", "token"),
+        ]),
+    })
+    add_table(mut spec, TableRule {
+        name: "wc_order_addresses", identity: linked_person("order_id", "wc_orders"), columns: address_columns(),
+    })
+    add_table(mut spec, TableRule {
+        name: "wc_orders_meta", identity: linked_person("order_id", "wc_orders"), meta: .Some(standard_meta("order_id")),
+    })
+    // Older versions lack billing_phone and shipping_phone. Let the
+    // filter infer them by name instead of requiring both in the schema.
+    add_table(mut spec, TableRule {
+        name: "wc_customer_lookup", identity: .Some(IdentityRule { user_column: "user_id", email_column: "email" }),
+        columns: strategies([
+            ("username", "login"), ("first_name", "first_name"), ("last_name", "last_name"),
+            ("email", "email"), ("city", "city"), ("postcode", "postcode"),
+        ]),
+    })
+    add_table(mut spec, TableRule {
+        name: "woocommerce_downloadable_product_permissions",
+        identity: .Some(IdentityRule { user_column: "user_id", email_column: "user_email" }),
+        columns: strategies([("user_email", "email")]),
+    })
+    add_table(mut spec, TableRule { name: "wc_download_log", columns: strategies([("user_ip_address", "ip")]) })
+    add_table(mut spec, TableRule { name: "woocommerce_order_itemmeta", meta: .Some(standard_meta("order_item_id")) })
+    for name in [
+        "woocommerce_sessions", "woocommerce_payment_tokens", "woocommerce_payment_tokenmeta",
+        "woocommerce_api_keys", "woocommerce_log", "wc_rate_limits", "actionscheduler_logs",
+    ] { add_table(mut spec, TableRule { name: name.clone(), drop: true }) }
+    // A development copy must never deliver events to the live endpoint.
+    add_table(mut spec, TableRule {
+        name: "wc_webhooks",
+        columns: strategies([("status", "constant:disabled"), ("secret", "blank"), ("delivery_url", "blank")]),
+    })
+}
+
+priv fn edd_tables(mut spec: PseudonymizeSpec) {
+    protect_columns(mut spec, "edd_emails", ["email_id", "context", "sender", "recipient", "status"])
+    // Guests can share a registered user's address. The address itself
+    // identifies a customer here because this column must stay unique.
+    add_table(mut spec, TableRule {
+        name: "edd_customers", identity: .Some(IdentityRule { email_column: "email" }),
+        collect: [remember_person("edd_customers")],
+        columns: strategies([("email", "email"), ("name", "full_name")]),
+    })
+    for (name, column, table) in [
+        ("edd_customer_addresses", "customer_id", "edd_customers"), ("edd_order_addresses", "order_id", "edd_orders"),
+    ] {
+        add_table(mut spec, TableRule {
+            name: name.clone(), identity: linked_person(column, table),
+            columns: strategies([
+                ("name", "full_name"), ("address", "street"), ("address2", "blank"),
+                ("city", "city"), ("postal_code", "postcode"),
+            ]),
+        })
+    }
+    add_table(mut spec, TableRule {
+        name: "edd_customer_email_addresses", identity: .Some(IdentityRule { email_column: "email" }),
+        columns: strategies([("email", "email")]),
+    })
+    add_table(mut spec, TableRule {
+        name: "edd_orders",
+        identity: .Some(IdentityRule {
+            user_column: "user_id", email_column: "email", link_column: "customer_id", link_map: "edd_customers",
+        }),
+        collect: [remember_person("edd_orders")],
+        columns: strategies([("email", "email"), ("ip", "ip"), ("payment_key", "token")]),
+    })
+    add_table(mut spec, TableRule { name: "edd_customermeta", meta: .Some(standard_meta("edd_customer_id")) })
+    add_table(mut spec, TableRule { name: "edd_ordermeta", meta: .Some(standard_meta("edd_order_id")) })
+    add_table(mut spec, TableRule { name: "edd_order_itemmeta", meta: .Some(standard_meta("edd_order_item_id")) })
+    add_table(mut spec, TableRule {
+        name: "edd_order_transactions", columns: strategies([("transaction_id", "token")]),
+    })
+    add_table(mut spec, TableRule {
+        name: "edd_logs_file_downloads", columns: strategies([("ip", "ip"), ("user_agent", "user_agent")]),
+    })
+    add_table(mut spec, TableRule { name: "edd_notes", columns: strategies([("content", "text")]) })
+    for name in [
+        "edd_sessions", "edd_payment_tokens", "edd_logs", "edd_logmeta",
+        "edd_logs_emails", "edd_logs_emailmeta", "edd_logs_api_requests", "edd_logs_api_requestmeta",
+    ] { add_table(mut spec, TableRule { name: name.clone(), drop: true }) }
+}
+
+priv fn builtin_spec() -> PseudonymizeSpec {
+    let spec = PseudonymizeSpec {}
+    wordpress_tables(mut spec)
+    woocommerce_tables(mut spec)
+    edd_tables(mut spec)
+    spec
+}

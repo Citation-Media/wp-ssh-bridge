@@ -1,0 +1,76 @@
+namespace bridge
+
+priv fn push_cache_key(cfg: Config) -> str {
+    "${configured_address(cfg, "push")}:${remote_path(cfg, "push")}"
+}
+
+priv fn push_cache_contents(cfg: Config, url: str) -> str {
+    "target=${push_cache_key(cfg)}\nurl=${trim_site_url(url)}\n"
+}
+
+priv fn push_cached_value(cfg: Config, raw: str) -> str {
+    let target = ""
+    let url = ""
+    for line in raw.split("\n") {
+        if line.starts_with("target=") { target = line[7..line.len()].clone() }
+        if line.starts_with("url=") { url = line[4..line.len()].clone() }
+    }
+    if target != push_cache_key(cfg) { return "" }
+    trim_site_url(url)
+}
+
+priv fn push_cache_path(s: Session) -> str {
+    std.path.join(download_dir(s), "wp-ssh-push-url.txt")
+}
+
+priv fn push_cache_write(s: Session, url: str) needs { std.sys.Fs, NativeIO } fails { HostError } {
+    if url.is_empty() { return }
+    let dir = download_dir(s)
+    let path = push_cache_path(s)
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "mkdir $dir: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+    if is_symlink(path) { fail HostError { message: "refusing to write URL cache through a symbolic link" } }
+    std.sys.Fs.write(path, std.bytes.of_str(push_cache_contents(s.cfg, url))) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "open $path: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+}
+
+priv fn push_site_url(s: Session) -> str
+    needs { std.sys.Stdio, std.sys.Process } {
+    for name in ["home", "siteurl"] {
+        let reply = remote_wp(s, WPCommand { side: "remote", mode: "output", args: ["option", "get", name.clone()] }) ?? ""
+        if !trim_space(reply).is_empty() { return trim_site_url(reply) }
+    }
+    ""
+}
+
+// Quiet URL lookups return empty on failure. Local WP-CLI output is
+// trimmed before deciding whether to fall back from home to siteurl.
+priv fn push_url_query(s: Session, data: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let cmd = std.json.decode<WPCommand>(data) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid URL query" }
+    }
+    if cmd.args.len() < 2 { fail HostError { message: "invalid URL query" } }
+    cmd.mode = "output"
+    match cmd.side {
+        "local" => trim_space(local_wp(s, cmd) ?? "")
+        "remote" => remote_wp(s, cmd) ?? ""
+        _ => fail HostError { message: "invalid URL query side" }
+    }
+}
+
+priv fn push_step(mut s: Session, key: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    match key {
+        "target-url" => s.output = push_site_url(s)
+        "cache-url" => push_cache_write(s, data)?
+        "url-cache" => s.output = push_cached_value(s.cfg, std.sys.Fs.read_text(push_cache_path(s)) ?? "")
+        "url-query" => s.output = push_url_query(s, data)?
+        "local-dump" => push_local_dump(s)?
+        "lock-admin" => push_lock_admin(s)?
+        "pseudonym-marker" => s.output = push_option(s, "wp_ssh_bridge_pseudonymized")?
+        _ => fail HostError { message: "unknown database push operation" }
+    }
+}

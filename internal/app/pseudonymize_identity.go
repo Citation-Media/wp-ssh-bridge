@@ -54,39 +54,6 @@ func (id personIdentity) appendDisplayName(dst []byte) []byte {
 	return id.appendLastName(dst)
 }
 
-const (
-	identityRefGuest uint64 = 1 << 63
-	identityRefKept  uint64 = 1 << 62
-)
-
-// ref packs an identity into one word, because a shop's link maps hold one per order.
-func (id personIdentity) ref() uint64 {
-	if id.guest {
-		value := uint64(0)
-		for _, b := range id.hash {
-			value = value<<8 | uint64(b)
-		}
-		return value | identityRefGuest
-	}
-	value := id.userID
-	if id.kept {
-		value |= identityRefKept
-	}
-	return value
-}
-
-func identityFromRef(ref uint64) personIdentity {
-	if ref&identityRefGuest != 0 {
-		id := personIdentity{guest: true}
-		for i := len(id.hash) - 1; i >= 0; i-- {
-			id.hash[i] = byte(ref)
-			ref >>= 8
-		}
-		return id
-	}
-	return personIdentity{userID: ref &^ identityRefKept, kept: ref&identityRefKept != 0}
-}
-
 // identityRegistry resolves rows to identities. The key is generated here and never
 // leaves this process, so guest pseudonyms cannot be reversed or linked across two pulls.
 //
@@ -106,7 +73,7 @@ type identityRegistry struct {
 	users       map[uint64]struct{}
 
 	mu    sync.RWMutex
-	links map[string]map[uint64]uint64
+	links map[string]map[uint64]personIdentity
 	marks map[string]map[uint64]struct{}
 }
 
@@ -124,7 +91,7 @@ func newIdentityRegistry(domain string, keptIDs []int) (*identityRegistry, error
 		userByEmail: map[string]uint64{},
 		userByLogin: map[string]uint64{},
 		users:       map[uint64]struct{}{},
-		links:       map[string]map[uint64]uint64{},
+		links:       map[string]map[uint64]personIdentity{},
 		marks:       map[string]map[uint64]struct{}{},
 	}
 	registry.hashes.New = func() any { return hmac.New(sha256.New, key) }
@@ -190,20 +157,17 @@ func (r *identityRegistry) remember(linkMap string, id uint64, identity personId
 	defer r.mu.Unlock()
 	links := r.links[linkMap]
 	if links == nil {
-		links = map[uint64]uint64{}
+		links = map[uint64]personIdentity{}
 		r.links[linkMap] = links
 	}
-	links[id] = identity.ref()
+	links[id] = identity
 }
 
 func (r *identityRegistry) recall(linkMap string, id uint64) (personIdentity, bool) {
 	r.mu.RLock()
 	ref, ok := r.links[linkMap][id]
 	r.mu.RUnlock()
-	if !ok {
-		return personIdentity{}, false
-	}
-	return identityFromRef(ref), true
+	return ref, ok
 }
 
 func (r *identityRegistry) mark(markMap string, id uint64) {
@@ -303,7 +267,7 @@ func (r *identityRegistry) appendEmail(dst []byte, id personIdentity) []byte {
 // them only at a table boundary, while no worker runs.
 type nameDictionary struct {
 	seed    maphash.Seed
-	entries map[uint64]uint64
+	entries map[uint64]personIdentity
 	// prefixes says which first words and first two words can start a name, so the scan
 	// spends a bit test on each word of a text and looks up whole names only for the few
 	// that can. First names are ordinary words often enough for this to matter.
@@ -324,7 +288,7 @@ type partialName struct {
 }
 
 type pendingName struct {
-	ref uint64
+	ref personIdentity
 	namePrefixes
 }
 
@@ -345,7 +309,7 @@ const (
 func newNameDictionary() *nameDictionary {
 	return &nameDictionary{
 		seed:      maphash.MakeSeed(),
-		entries:   map[uint64]uint64{},
+		entries:   map[uint64]personIdentity{},
 		prefixes:  make([]uint64, namePrefixBits/64),
 		protected: map[uint64]struct{}{},
 		pending:   map[uint64]pendingName{},
@@ -357,7 +321,7 @@ func newNameDictionary() *nameDictionary {
 // is too common to replace in free text: "Mark" or "Will" would rewrite ordinary sentences.
 func (d *nameDictionary) record(key uint64, prefixes namePrefixes, identity personIdentity) {
 	d.mu.Lock()
-	d.pending[key] = pendingName{ref: identity.ref(), namePrefixes: prefixes}
+	d.pending[key] = pendingName{ref: identity, namePrefixes: prefixes}
 	d.mu.Unlock()
 }
 
@@ -381,7 +345,7 @@ func (d *nameDictionary) addPart(object string, value []byte, first bool, identi
 	delete(d.partial, object)
 	key, prefixes, ok := d.nameKey([]byte(part.first + " " + part.last))
 	if ok {
-		d.pending[key] = pendingName{ref: identity.ref(), namePrefixes: prefixes}
+		d.pending[key] = pendingName{ref: identity, namePrefixes: prefixes}
 	}
 	d.mu.Unlock()
 }

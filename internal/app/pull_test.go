@@ -152,13 +152,16 @@ define('WP_ENVIRONMENT_TYPE', 'production');
 require_once ABSPATH . 'wp-settings.php';
 `
 
-	got := updateWPConfigDBCredentialsContents(input, Config{
+	got, err := updateWPConfigDBCredentialsContents(input, Config{
 		CloneDBName:     "target",
 		CloneDBUser:     "target_user",
 		CloneDBPassword: `pa'ss\word`,
 		CloneDBHost:     "target-db:3306",
 		CloneDBPrefix:   "wp_",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		"define('DB_NAME', 'target');",
 		"define('DB_USER', 'target_user');",
@@ -191,12 +194,15 @@ require_once ABSPATH . 'wp-settings.php';
 
 	// A "$"-bearing password must be written verbatim; the regex replacement must
 	// not treat "$k9" or "${x}" as capture-group references.
-	got := updateWPConfigDBCredentialsContents(input, Config{
+	got, err := updateWPConfigDBCredentialsContents(input, Config{
 		CloneDBName:     "target",
 		CloneDBUser:     "target_user",
 		CloneDBPassword: `xY$k9${x}Az`,
 		CloneDBHost:     "target-db",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(got, `define('DB_PASSWORD', 'xY$k9${x}Az');`) {
 		t.Fatalf("password with $ was corrupted:\n%s", got)
 	}
@@ -208,12 +214,15 @@ func TestUpdateWPConfigDBCredentialsContentsInsertsMissingValues(t *testing.T) {
 /* That's all, stop editing! Happy publishing. */
 `
 
-	got := updateWPConfigDBCredentialsContents(input, Config{
+	got, err := updateWPConfigDBCredentialsContents(input, Config{
 		CloneDBName:     "target",
 		CloneDBUser:     "target_user",
 		CloneDBPassword: "secret",
 		CloneDBHost:     "target-db",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Index(got, "define('DB_NAME'") > strings.Index(got, "stop editing") {
 		t.Fatalf("DB constants should be inserted before stop-editing marker:\n%s", got)
 	}
@@ -226,6 +235,30 @@ func TestUpdateWPConfigDBCredentialsContentsInsertsMissingValues(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("updated config missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestCloneWPConfigInsertsBeforeClosingTag(t *testing.T) {
+	t.Parallel()
+	const preamble = "<?php\n$note = 'literal ?>';\n/* ?> */\n"
+	for _, tail := range []string{"?>\ndefine('DB_PASSWORD', 'plain');\n", "// done ?>\n", "# done ?>\n", "?>\n/* That's all, stop editing! Happy publishing. */"} {
+		got, err := updateWPConfigDBCredentialsContents(preamble+tail, Config{CloneDBPassword: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(got, preamble) || !strings.Contains(got, "define('DB_PASSWORD', 'fixture');\n") ||
+			!strings.HasSuffix(got, "define('DB_HOST', '');\n"+tail[strings.Index(tail, "?>"):]) {
+			t.Errorf("missing settings must stay inside PHP for ending %q", tail)
+		}
+	}
+}
+
+func TestSanitizeWPConfigPreservesOpeningTagAfterBOM(t *testing.T) {
+	t.Parallel()
+	const opening = "\ufeff<?php\r\n"
+	got := sanitizeWPConfigContents(opening + "define('DB_PASSWORD', 'fixture');\r\n$table_prefix = 'wp_';\r\n")
+	if !strings.HasPrefix(got, opening+ddevConfigIncludeSnippet) || strings.Contains(got, "fixture") {
+		t.Fatal("DDEV include must stay inside PHP, after the BOM and opening tag")
 	}
 }
 
@@ -1007,5 +1040,38 @@ func TestPullReplacesTheStoredURLWhenWPHomeIsDefined(t *testing.T) {
 	log, _ := os.ReadFile(logPath)
 	if !strings.Contains(string(log), "search-replace https://source.example.com https://local.example.test") {
 		t.Fatalf("the replacement must start from the stored source URL:\n%s", log)
+	}
+}
+
+func TestCloneRequiresPHPBlock(t *testing.T) {
+	t.Parallel()
+	for _, opening := range []string{"", "html<?php", "<?phptext"} {
+		if got, err := updateWPConfigDBCredentialsContents(opening+"\ndefine('DB_PASSWORD', 'plain');", Config{CloneDBPassword: "fixture"}); err == nil || got != "" {
+			t.Fatal("expected to refuse credentials outside PHP")
+		}
+	}
+}
+
+func TestCloneReplacesWholePHPValues(t *testing.T) {
+	t.Parallel()
+	const comment = "/*\ndefine('DB_PASSWORD', 'example');\n*/\n"
+	const input = "<?php\n" + comment + "DEFINE(\n'DB_PASSWORD', 'source);tail');\n"
+	cfg := Config{CloneDBPassword: "target);suffix"}
+	got, err := updateWPConfigDBCredentialsContents(input, cfg)
+	if err != nil || !strings.Contains(got, comment) || strings.Contains(got, "tail") ||
+		strings.Count(got, "define('DB_PASSWORD', 'target);suffix');") != 1 {
+		t.Fatal("expected to edit the complete active password definition only")
+	}
+	if again, err := updateWPConfigDBCredentialsContents(got, cfg); err != nil || again != got {
+		t.Fatal("repeated clone changed the target settings")
+	}
+}
+
+func TestDDEVInsertsSettingsBeforeInlineClosingTag(t *testing.T) {
+	t.Parallel()
+	got := sanitizeWPConfigContents("<?php ?>\n")
+	if !strings.HasSuffix(got, "?>\n") || !strings.Contains(got, strings.TrimSpace(ddevConfigIncludeSnippet)) ||
+		!strings.Contains(got, "define('WP_ENVIRONMENT_TYPE', 'development');") {
+		t.Fatal("DDEV settings must stay inside the opening PHP block")
 	}
 }

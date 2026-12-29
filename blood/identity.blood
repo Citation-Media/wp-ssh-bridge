@@ -1,0 +1,182 @@
+namespace bridge
+
+// Per-dump state. Links preserve all 64 bits of a user ID. An email lookup
+// never grants a keep exemption, even if a customer supplied a kept address.
+@derive(Copy, Eq)
+pub struct Person {
+    pub id: u64
+    pub guest: bool = false
+    pub kept: bool = false
+}
+
+pub fn Person.first(p: Person) -> str { if p.guest { "Guest" } else { "User" } }
+
+pub fn Person.last(p: Person) -> str {
+    if p.guest { std.text.fmt_hex_u64(p.id, 12) } else { "${p.id}" }
+}
+
+pub fn Person.display(p: Person) -> str { "${p.first()} ${p.last()}" }
+
+pub fn Person.slug(p: Person) -> str {
+    if p.guest { "guest-${p.last()}" } else { "user-${p.id}" }
+}
+
+pub struct Identities {
+    mac: std.crypto.HmacSha256
+    domain: str
+    suffix: str
+    kept: Set<u64> = Set.new()
+    kept_emails: Set<str> = Set.new()
+    users: Set<u64> = Set.new()
+    emails: Map<str, u64> = Map.new()
+    logins: Map<str, u64> = Map.new()
+    links: Map<str, IdentityLinks> = Map.new()
+    marks: Map<str, Set<u64>> = Map.new()
+}
+
+priv fn identities_with_key(domain: str, kept: Vec<u64>, key: [u8]) -> Identities {
+    let ids = Identities {
+        mac: std.crypto.HmacSha256.new(key), domain: domain.clone(), suffix: "@${std.text.lower(domain)}"
+    }
+    for id in kept { ids.kept.insert(id) }
+    ids
+}
+
+pub fn Identities.new(domain: str, kept: Vec<u64>) -> Identities needs { std.sys.Random } fails { std.os.Errno } {
+    let key = std.sys.Random.bytes(32)?
+    defer key.zeroize()
+    identities_with_key(domain, kept, key)
+}
+
+pub fn Identities.wipe(mut ids: Identities) { ids.mac.wipe() }
+
+priv fn Identities.digest(ids: Identities, prefix: str, input: [u8]) -> [u8; 32] {
+    let mac = ids.mac.fork()
+    mac.update(prefix)
+    mac.update(input)
+    let digest: [u8; 32] = [0u8; 32]
+    mac.finish_into_wipe(mut digest)
+    digest
+}
+
+priv fn Identities.guest(ids: Identities, prefix: str, input: [u8]) -> Person {
+    let digest = ids.digest(prefix, input)
+    let id: u64 = 0
+    for i in 0..6 { id = (id << 8) | digest[i].to_u64() }
+    Person { id, guest: true }
+}
+
+pub fn Identities.token(ids: Identities, input: [u8]) -> str {
+    let digest = ids.digest("token:", input)
+    let out = ""
+    std.enc.push_hex(mut out, digest, 16)
+    out
+}
+
+// Already normalized ASCII addresses need neither Unicode conversion
+// nor a trimmed intermediate string. Preserve Unicode whitespace rules.
+priv fn normal_email(email: str) -> str {
+    for i in 0..email.len() {
+        let c = email.byte(i)
+        if c >= 128 || c <= 32 || (c >= 'A' && c <= 'Z') {
+            return std.text.lower(trim_space(email))
+        }
+    }
+    email.clone()
+}
+
+pub fn Identities.register(mut ids: Identities, id: u64, email: str, login: str) {
+    ids.users.insert(id)
+    let address = normal_email(email)
+    if !address.is_empty() {
+        if ids.kept.contains(id) { ids.kept_emails.insert(address.clone()) }
+        ids.emails.insert(address, id)
+    }
+    if !login.is_empty() { ids.logins.insert(login.clone(), id) }
+}
+
+pub fn Identities.known(ids: Identities, id: u64) -> bool { ids.users.contains(id) }
+pub fn Identities.user(ids: Identities, id: u64) -> Person { Person { id, kept: ids.kept.contains(id) } }
+
+pub fn Identities.login(ids: Identities, name: str) -> Option<Person> {
+    let id = ids.logins.lookup(name)?
+    .Some(ids.user(id))
+}
+
+pub fn Identities.by_email(ids: Identities, email: str) -> Person {
+    ids.lookup_email(normal_email(email))
+}
+
+priv fn Identities.lookup_email(ids: Identities, name: str) -> Person {
+    if ids.emails.lookup(name) is .Some(id) { return Person { id } }
+    ids.guest("email:", name)
+}
+
+pub fn Identities.row(ids: Identities, key: [u8]) -> Person { ids.guest("row:", key) }
+pub fn Identities.email(ids: Identities, p: Person) -> str { "${p.slug()}@${ids.domain}" }
+
+pub fn Identities.replacement_email(ids: Identities, address: str) -> Option<Person> {
+    let name = normal_email(address)
+    if ids.own_normalized(name) { return .None }
+    .Some(ids.lookup_email(name))
+}
+
+priv fn Identities.own_normalized(ids: Identities, name: str) -> bool {
+    if ids.kept_emails.contains(name) { return true }
+    if !name.ends_with(ids.suffix) { return false }
+    let end = name.len() - ids.suffix.len()
+    if name.starts_with("user-") && end > 5 {
+        for i in 5..end { if !std.text.is_ascii_digit(name.byte(i)) { return false } }
+        return true
+    }
+    end == 18 && name.starts_with("guest-") && std.enc.is_lower_hex(name[6..end])
+}
+
+// Consecutive primary keys need just one identity per row.
+// Gaps and nonnumeric identifiers go into a sparse map. Never allocate
+// a vector based on an untrusted ID, even if it is close to u64.MAX.
+priv struct IdentityLinks {
+    first: u64
+    run: Vec<Person> = []
+    sparse: Map<u64, Person> = Map.new()
+}
+
+priv fn IdentityLinks.put(mut rows: IdentityLinks, key: u64, entry: Person) {
+    if key >= rows.first {
+        let i = key - rows.first
+        if i < rows.run.len() { rows.run[i] = entry; return }
+        if i == rows.run.len() {
+            if !rows.sparse.is_empty() { let _ = rows.sparse.remove(key) }
+            rows.run.push(entry)
+            return
+        }
+    }
+    rows.sparse.insert(key, entry)
+}
+
+pub fn Identities.remember(mut ids: Identities, table: str, key: u64, person: Person) {
+    if !ids.links.modify(table, |mut rows| { rows.put(key, person) }) {
+        ids.links.insert(table.clone(), IdentityLinks { first: key, run: [person] })
+    }
+}
+
+pub fn Identities.recall(ids: Identities, table: str, key: u64) -> Option<Person> {
+    let rows = ids.links.get_view(table)?
+    if key >= rows.first && key - rows.first < rows.run.len() {
+        return .Some(rows.run[key - rows.first])
+    }
+    rows.sparse.lookup(key)
+}
+
+pub fn Identities.mark(mut ids: Identities, table: str, key: u64) {
+    if !ids.marks.modify(table, |mut rows| { let _ = rows.insert(key) }) {
+        let rows: Set<u64> = Set.new()
+        rows.insert(key)
+        ids.marks.insert(table.clone(), rows)
+    }
+}
+
+pub fn Identities.marked(ids: Identities, table: str, key: u64) -> bool {
+    let .Some(rows) = ids.marks.get_view(table) else { return false }
+    rows.contains(key)
+}

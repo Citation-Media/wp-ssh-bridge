@@ -1,0 +1,99 @@
+namespace bridge
+
+test "same test key and input give the original guest, row and token values" {
+    let key: Vec<u8> = []
+    for i in 0..32 { key.push(i.to_u8()) }
+    let ids = identities_with_key("domain.invalid", [], key)
+    defer ids.wipe()
+    assert ids.by_email(" Example@Example.Org ").slug() == "guest-1517046342e4"
+    assert ids.row("example@example.org").display() == "Guest e5a3e8d97bf6"
+    assert ids.token("example@example.org") == "223f78deda189b3aea610f0b72aadd44"
+    assert ids.email(ids.by_email("example@example.org")) == "guest-1517046342e4@domain.invalid"
+}
+
+test "typing a kept address in a checkout never grants a keep exemption" {
+    let ids = identities_with_key("domain.invalid", [5], "test key")
+    defer ids.wipe()
+    ids.register(5, "  Änne@Test.Invalid ", "test")
+    assert ids.known(5) && !ids.known(7)
+    assert ids.login("test") == .Some(Person { id: 5, kept: true })
+    assert ids.login("TEST").is_none()
+    assert ids.replacement_email("ÄNNE@test.invalid").is_none()
+    let order = ids.by_email("änne@test.invalid")
+    assert !order.kept && order.id == 5
+    assert ids.email(order) == "user-5@domain.invalid"
+    assert order.display() == "User 5"
+    assert ids.replacement_email("User-123@DOMAIN.invalid").is_none() && ids.replacement_email("guest-0123456789ab@domain.invalid").is_none()
+    for addr in ["user-@domain.invalid", "person@domain.invalid", "guest-0123456789ag@domain.invalid", "user-25@other.invalid"] {
+        assert ids.replacement_email(addr).is_some()
+    }
+}
+
+test "links and marks are scoped by table and preserve guest and kept flags" {
+    let ids = identities_with_key("domain.invalid", [42], "test key")
+    defer ids.wipe()
+    let guest = ids.by_email("guest@test.invalid")
+    ids.remember("orders", 1, guest)
+    ids.remember("customers", 1, ids.user(42))
+    ids.remember("orders", 2, ids.user(8))
+    assert ids.recall("orders", 1) == .Some(guest)
+    assert ids.recall("orders", 2) == .Some(Person { id: 8 })
+    assert ids.recall("customers", 1) == .Some(Person { id: 42, kept: true })
+    assert ids.recall("unknown", 1).is_none()
+    ids.mark("orders", 1)
+    ids.mark("orders", 2)
+    assert ids.marked("orders", 1) && ids.marked("orders", 2) && !ids.marked("customers", 1)
+}
+
+test "independent dumps never reuse guest identities" {
+    provide { std.sys.Random.Live } {
+        let a = Identities.new("example.invalid", [])?
+        defer a.wipe()
+        let b = Identities.new("example.invalid", [])?
+        defer b.wipe()
+        assert a.token("one order") != b.token("one order")
+    }
+}
+
+test "order links retain arbitrary ids across gaps, duplicates and extreme keys" {
+    let ids = identities_with_key("domain.invalid", [7], "test key")
+    defer ids.wipe()
+    ids.remember("orders", 5, ids.user(7))
+    ids.remember("orders", 7, ids.user(8))
+    ids.remember("orders", 0, ids.user(9))
+    ids.remember("orders", std.u64.MAX, ids.user(10))
+    assert ids.recall("orders", 6).is_none()
+    ids.remember("orders", 6, ids.user(0))
+    assert ids.recall("orders", 7) == .Some(ids.user(8))
+    ids.remember("orders", 7, ids.user(11))
+    ids.remember("orders", 6, ids.user(12))
+    assert ids.recall("orders", 5) == .Some(ids.user(7))
+    assert ids.recall("orders", 6) == .Some(ids.user(12))
+    assert ids.recall("orders", 7) == .Some(ids.user(11))
+    assert ids.recall("orders", 0) == .Some(ids.user(9))
+    assert ids.recall("orders", std.u64.MAX) == .Some(ids.user(10))
+}
+
+test "large user IDs cannot set guest or keep flags on linked orders" {
+    let ids = identities_with_key("domain.invalid", [std.u64.MAX], "test key")
+    defer ids.wipe()
+    for id in [(1u64 << 62) + 1, (1u64 << 63) + 1, std.u64.MAX] {
+        ids.remember("orders", 1, ids.user(id))
+        assert ids.recall("orders", 1) == .Some(ids.user(id))
+        ids.remember("orders", 7, Person { id })
+        assert ids.recall("orders", 7) == .Some(Person { id })
+    }
+}
+
+test "scanned addresses normalize once and preserve exemptions" {
+    let ids = identities_with_key("invalid.example", [7], "test key")
+    defer ids.wipe()
+    ids.register(7, "Jürgen@Real.test", "login")
+    ids.register(9, "Tester@Real.test", "tester")
+    for address in ["jürgen@real.test", " JÜRGEN@REAL.TEST ", "USER-9@invalid.example", "guest-0123456789ab@INVALID.EXAMPLE"] {
+        assert ids.replacement_email(address).is_none()
+    }
+    for address in ["tester@real.test", " Tester@real.test ", "other@real.test", "new+tag@real.test"] {
+        assert ids.replacement_email(address) == .Some(ids.by_email(address))
+    }
+}

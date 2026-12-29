@@ -1,0 +1,155 @@
+namespace bridge
+
+// On an unknown entity HTML text accepts the longest legacy prefix.
+priv fn scan_named_decode(s: [u8], at: u64, mut out: Vec<u8>) -> u64 {
+    let count = scan_named_entity(s, at)
+    if count == 0 { return 0 }
+    let table = scan_entity_bucket(s[at + 1])
+    let width = count - 1
+    while width > 1 {
+        let name = std.text.from_utf8_slice(s[at + 1..at + 1 + width]) catch {
+            std.Malformed { .. } => return 0
+        }
+        let key = "|${name}:"
+        let pos = table.find(key) ?? table.len()
+        if pos < table.len() {
+            let start = pos + key.len()
+            let cp: u64 = 0
+            for j in start..table.len() {
+                let b = table.byte(j)
+                if b is ',' | '|' {
+                    let _ = out.push_scalar(cp.to_u32())
+                    if b == '|' { return width + 1 }
+                    cp = 0
+                } else {
+                    cp = cp * 16 + scan_hex(b)
+                }
+            }
+        }
+        width -= 1
+        if width > 6 { width = 6 }
+    }
+    0
+}
+
+priv fn scan_encoded(s: [u8]) -> bool {
+    for c in s {
+        if c is '%' | '&' | '\\' | '(' | '[' | ' ' { return true }
+    }
+    false
+}
+
+// Normalize a span returned for .Email before resolving the identity.
+// Literal bytes, including malformed UTF-8, stay byte-exact.
+pub fn scan_address(s: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        if c == '\\' && i + 1 < s.len() && s[i + 1] == '@' {
+            out.push('@')
+            i += 2
+            continue
+        }
+        if scan_space(c) {
+            let start = i
+            while i < s.len() && scan_space(s[i]) { i += 1 }
+            if i < s.len() && (s[i] is '(' | '[') && (scan_has_at_marker(s, i) || scan_dot(s, i) > 0) {
+                continue
+            }
+            for j in start..i { out.push(s[j]) }
+            continue
+        }
+        if c is '@' | '(' | '[' | '%' | '&' | '\\' {
+            let (_, right) = scan_at_marker(s, i)
+            if right != 0 {
+                out.push('@')
+                i = right
+                continue
+            }
+        }
+        if c is '(' | '[' | '%' | '&' | '\\' {
+            let dot = scan_dot(s, i)
+            if dot != 0 {
+                out.push('.')
+                i += dot
+                continue
+            }
+        }
+        if c == '&' {
+            let n = scan_numeric_entity(s[i..s.len()], 39)
+            if n > 0 {
+                out.push('\'')
+                i += n
+                continue
+            }
+            let consumed = scan_named_decode(s, i, mut out)
+            if consumed > 0 {
+                i += consumed
+                continue
+            }
+        }
+        if c == '%' && s.len() - i >= 3 && scan_hex(s[i + 1]) < 16 && scan_hex(s[i + 2]) < 16 {
+            out.push((16 * scan_hex(s[i + 1]) + scan_hex(s[i + 2])).to_u8())
+            i += 3
+            continue
+        }
+        if c == '\\' && s.len() - i >= 6 && s[i + 1] == 'u' {
+            let cp: u64 = 0
+            let good = true
+            for j in i + 2..i + 6 {
+                let d = scan_hex(s[j])
+                if d == 16 { good = false }
+                cp = cp * 16 + d
+            }
+            if good {
+                if cp >= 0xd800 && cp <= 0xdfff { cp = 0xfffd }
+                let _ = out.push_scalar(cp.to_u32())
+                i += 6
+                continue
+            }
+        }
+        out.push(c)
+        i += 1
+    }
+    out
+}
+
+priv fn scan_file_address(s: [u8]) -> bool {
+    let at = s.len()
+    let last = s.len()
+    let dots: u64 = 0
+    let j = s.len()
+    while j > 0 {
+        j -= 1
+        if s[j] == '@' {
+            at = j
+            break
+        }
+        if s[j] == '.' {
+            if dots == 0 { last = j }
+            dots += 1
+        }
+    }
+    if dots == 0 || at >= s.len() || at + 1 == s.len() { return false }
+    let numeric = scan_digit(s[at + 1])
+    let ext = s[last + 1..s.len()]
+    if numeric && ((last - at == 3 && s[at + 2] == 'x') ||
+        (last - at == 5 && s[at + 2] == '.' && scan_digit(s[at + 3]) && s[at + 4] == 'x')) {
+        let valid = !ext.is_empty()
+        for c in ext { if !scan_alnum(c) { valid = false } }
+        if valid { return true }
+    }
+    if dots != 1 && !numeric { return false }
+    match ext.len() {
+        2 => scan_equal_fold(ext, "js"),
+        3 => scan_equal_fold(ext, "png") || scan_equal_fold(ext, "jpg") || scan_equal_fold(ext, "gif") ||
+            scan_equal_fold(ext, "svg") || scan_equal_fold(ext, "ico") || scan_equal_fold(ext, "bmp") ||
+            scan_equal_fold(ext, "css") || scan_equal_fold(ext, "mjs") || scan_equal_fold(ext, "map") ||
+            scan_equal_fold(ext, "ttf") || scan_equal_fold(ext, "eot") || scan_equal_fold(ext, "pdf"),
+        4 => scan_equal_fold(ext, "jpeg") || scan_equal_fold(ext, "webp") || scan_equal_fold(ext, "avif") ||
+            scan_equal_fold(ext, "woff"),
+        5 => scan_equal_fold(ext, "woff2"),
+        _ => false
+    }
+}

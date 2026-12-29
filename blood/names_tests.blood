@@ -1,0 +1,58 @@
+namespace bridge
+
+priv fn example_names() -> Names { Names { seed: std.crypto.SipKey.from_bytes([0u8; 16]) } }
+
+test "exact names in free text tolerate punctuation and spacing without consuming the email domain" {
+    let names = example_names()
+    let ids = identities_with_key("domain.invalid", [], "test key")
+    defer ids.wipe()
+    let p = Person { id: 5 }
+    let entry = names.note("Anna Real", p)
+    assert entry.is_some()
+    let stats = ScanStats {}
+    let keep: Set<str> = Set.new()
+    assert redact_text("Anna Real", ids, names, keep, ScanOptions {}, mut stats).is_none()
+    names.publish()
+    for body in ["anna real", "Anna  REAL", "Anna\tReal", "Anna\r\nReal", "Anna Real", "anna&nbsp;real"] {
+        let out = redact_text("«$body’s»", ids, names, keep, ScanOptions {}, mut stats) ?? []
+        assert std.text.from_utf8_slice(out)? == "«User 5’s»"
+    }
+    for body in ["anna", "anna realistic", "anna-real", "xanna real", "Anna Real2", "anna                  real"] {
+        assert redact_text(body, ids, names, keep, ScanOptions {}, mut stats).is_none()
+    }
+    for body in ["Anna Real@corp.test", "anna real (at) corp.test"] {
+        let out = redact_text(body, ids, names, keep, ScanOptions {}, mut stats) ?? []
+        assert !std.text.from_utf8_slice(out)?.contains("corp.test")
+    }
+    assert stats.emails == 2 && stats.other == 6
+}
+
+test "partial names are scoped, protected at publication and longest match wins" {
+    let names = example_names()
+    let row: Vec<NameEntry> = []
+    let person = Person { id: 3 }
+    names.part("a", "Anne", true, person)
+    names.part("b", "Smith", false, person)
+    names.publish()
+    assert names.at("anne smith", 0, row).is_none()
+    names.part("a", "Smith", false, person)
+    let _ = names.note("Anne Smith Jones", Person { id: 4 })
+    let _ = names.note("Kept Customer", Person { id: 2, kept: true })
+    names.publish()
+    assert names.at("Anne Smith Jones", 0, row) == .Some((16, Person { id: 4 }))
+    assert names.at("Anne Smith", 0, row) == .Some((10, person))
+    assert names.at("Kept Customer", 0, row).is_none()
+    names.protect("Anne Smith")
+    names.publish()
+    assert names.at("Anne Smith", 0, row).is_none()
+}
+
+test "names fold over Unicode without changing byte positions" {
+    let names = example_names()
+    let p = Person { id: 5 }
+    for (name, text) in [("ŁUKASZ ŚLIWA", "łukasz śliwa"), ("Иван Петров", "ИВАН ПЕТРОВ"), ("Örjan Svensson", "örjan svensson"), ("張 文明", "張 文明"), ("Éva Test", "Éva Test")] {
+        let _ = names.note(name, p)
+        names.publish()
+        assert names.at(text, 0, []) == .Some((text.len(), p))
+    }
+}

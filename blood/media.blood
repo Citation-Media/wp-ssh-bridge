@@ -1,0 +1,93 @@
+namespace bridge
+
+priv fn media_script() -> str {
+    let folders: Vec<str> = []
+    for dir in private_upload_directories() { folders.push("\"$dir\"") }
+    let script = source_images()
+    let php = std.text.strip_prefix(script, "<?php\n") ?? script.clone()
+    let code = r#"$private = array("#
+    code.push(std.text.join(folders, ", "))
+    code.push(");\n")
+    code.push(php)
+    code
+}
+
+priv fn media_read(s: Session) -> MediaReport needs { std.sys.Process, std.sys.Stdio } fails { HostError } {
+    // WordPress must not schedule cron or write a lock at the pull source.
+    let no_cron = r#"--exec=WP_CLI::add_hook("after_wp_config_load", static function () { if (!defined("DISABLE_WP_CRON")) define("DISABLE_WP_CRON", true); });"#
+    let command = remote_wp_script(s, "pull", [no_cron, "eval", media_script()], false)
+    let raw = remote_tool(s, "pull", command, "extensions")?
+    media_report(raw)?
+}
+
+priv fn media_pack(remote: str, paths: Vec<str>) -> str {
+    let dir = shell_word(std.path.join(remote, MEDIA_UPLOADS))
+    let words = std.text.join(paths, " ")
+    let command = "set -eu; cd $dir; set --; for file in $words; do "
+    command.push(r#"if [ -f "$file" ]; then set -- "$@" "$file"; fi; done; [ $# -gt 0 ] || { echo 'the files do not exist at the source' >&2; exit 2; }; tar -czhf - "$@""#)
+    command
+}
+
+priv fn media_fetch(s: Session, uploads: str, copies: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { HostError } {
+    let remote = remote_path(s.cfg, "pull")
+    let batch: Vec<str> = []
+    let size: u64 = 0
+    for name in copies {
+        let .Some(file) = media_upload_path(name) else { continue }
+        if !media_local_parent(uploads, file) || media_exists(std.path.join(uploads, file)) { continue }
+        if batch.is_empty() {
+            std.sys.Fs.make_dir_all(uploads) catch {
+                std.sys.IoError { kind, .. } => fail HostError { message: "mkdir $uploads: ${kind.message()}" }
+            }
+            ui("info", "Downloading the site logo and icons")
+        }
+        // Keep the entire remote command below the OS argument limit.
+        // Prefix each name so tar cannot interpret it as an option.
+        let word = shell_word("./$file")
+        if size > 0 && size + word.len() + 1 > 60000 {
+            tar_from(s, media_pack(remote, batch), uploads)?
+            batch.clear()
+            size = 0
+        }
+        size += word.len() + 1
+        batch.push(move word)
+    }
+    if batch.is_empty() { return }
+    tar_from(s, media_pack(remote, batch), uploads)?
+    ui("success", "Site logo and icons downloaded")
+}
+
+// Failure to draw missing media is a warning. A successful database and
+// file pull remains usable without the cosmetic replacements.
+priv fn media_step(s: Session) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if value(s.cfg, "clone_images") == "true" || value(s.cfg, "skip_placeholders") == "true" { return }
+    ui("info", "Reading image sizes at the pull source")
+    let report = media_read(s) catch {
+        HostError { message } => {
+            ui("warning", "Could not create placeholder images, so images the pull left out are missing: $message")
+            return
+        }
+    }
+    ui("success", "Image sizes read")
+    let uploads = std.path.join(local_root(s), MEDIA_UPLOADS)
+    remove_placeholders(uploads) catch {
+        HostError { message } => {
+            ui("warning", "Could not replace the placeholder images of an earlier pull: $message")
+            return
+        }
+    }
+    media_fetch(s, uploads, report.copies) catch {
+        HostError { message } => ui("warning", "Could not download the site logo and icons: $message")
+    }
+    if report.images.is_empty() { return }
+    ui("info", "Creating placeholder images")
+    let count = media_link(uploads, report) catch {
+        HostError { message } => {
+            ui("warning", "Could not create all placeholder images: $message")
+            return
+        }
+    }
+    let noun = if count == 1 { "image" } else { "images" }
+    ui("success", "$count missing $noun replaced by placeholders")
+}

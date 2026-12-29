@@ -1,0 +1,173 @@
+namespace bridge
+
+priv struct CliError { message: str, usage: bool = false }
+
+priv struct Call {
+    command: str
+    flags: Map<str, str> = Map.new()
+    root: str = ""
+}
+
+priv fn flag(call: Call, key: str) -> str {
+    call.flags.get(key) ?? ""
+}
+
+priv fn enabled(call: Call, key: str) -> bool {
+    flag(call, key) == "true"
+}
+
+priv fn command_name(args: Vec<str>) -> (str, u64) fails { CliError } {
+    let first = args.get(0) ?? "help"
+    let sub = args.get(1) ?? ""
+    match first {
+        "help" | "--help" | "-h" => ("help", 1)
+        "version" | "init" | "pull" | "push" | "clone" => (first, 1)
+        "migrate" => fail CliError { message: r#"the "migrate" command was renamed to "clone"; run "wp-ssh-bridge clone" with the same flags"# }
+        "plugins" => {
+            if sub != "remove" { fail CliError { message: "usage: wp-ssh-bridge plugins remove [wordpress-root]" } }
+            ("plugins remove", 2)
+        }
+        "domains" => {
+            if args.len() < 2 { fail CliError { message: "usage: wp-ssh-bridge domains {add|list}" } }
+            match sub {
+                "configure" | "add" => ("domains add", 2)
+                "list" => ("domains list", 2)
+                _ => fail CliError { message: "unknown domains command ${quoted(sub)}" }
+            }
+        }
+        "provider" => {
+            if args.len() < 2 {
+                fail CliError { message: "usage: wp-ssh-bridge provider {install|generate|info|auth|db-pull|files-pull|files-import|post-pull|db-push|files-push|post-push|sanitize-config|remove-blocked-plugins}" }
+            }
+            match sub {
+                "install" | "generate" | "info" | "auth" | "db-pull" | "files-pull" | "files-import" |
+                "post-pull" | "db-push" | "files-push" | "post-push" | "sanitize-config" | "remove-blocked-plugins" => ("provider $sub", 2)
+                _ => fail CliError { message: "unknown provider command ${quoted(sub)}" }
+            }
+        }
+        _ => fail CliError { message: "unknown command ${quoted(first)}" }
+    }
+}
+
+priv fn callback(command: str) -> bool {
+    command.starts_with("provider ") && command != "provider install" && command != "provider generate"
+}
+
+priv fn usage_error(name: str, flags: Vec<Flag>, message: str) -> CliError {
+    let sorted = flags.clone()
+    sorted.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let out = ""
+    if message != "flag: help requested" { out.push("$message\n") }
+    out.push("Usage of $name:\n")
+    for f in sorted {
+        out.push("  -${f.name}")
+        if !f.boolean { out.push(" string") }
+        if !f.boolean || f.name.len() > 1 { out.push("\n    ") }
+        out.push("\t${f.description}")
+        if f.initial != "" { out.push(" (default ${quoted(f.initial)})") }
+        out.push("\n")
+    }
+    out.push("Error: $message")
+    CliError { message: out, usage: true }
+}
+
+priv fn parse(args: Vec<str>, binary: str) -> Call fails { CliError } {
+    let (command, start) = command_name(args)?
+    let name = if callback(command) { command.strip_prefix("provider ") ?? "" } else { command.clone() }
+    let call = Call { command }
+    if name == "help" { return call }
+    let flags = options(call.command, binary)
+    let booleans: Set<str> = Set.new()
+    for f in flags {
+        if f.boolean { let _ = booleans.insert(f.name.clone()) }
+        call.flags.insert(f.name.clone(), f.initial.clone())
+    }
+    let i = start
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-" || !arg.starts_with("-") { break }
+        i += 1
+        if arg == "--" { break }
+        let offset: u64 = if arg.starts_with("--") { 2 } else { 1 }
+        let pos = arg.find("=") ?? arg.len()
+        if pos <= offset || arg.byte(offset) == '-' {
+            fail usage_error(name, flags, "bad flag syntax: $arg")
+        }
+        let key = arg[offset..pos].clone()
+        if !call.flags.contains(key) {
+            if key == "h" || key == "help" { fail usage_error(name, flags, "flag: help requested") }
+            fail usage_error(name, flags, "flag provided but not defined: -$key")
+        }
+        let explicit = pos < arg.len()
+        let raw = if explicit { arg[pos+1..arg.len()].clone() } else { "" }
+        if booleans.contains(key) {
+            let b = if !explicit { "true" } else {
+                match raw {
+                    "1" | "t" | "T" | "true" | "True" | "TRUE" => "true"
+                    "0" | "f" | "F" | "false" | "False" | "FALSE" => "false"
+                    _ => fail usage_error(name, flags, "invalid boolean value ${quoted(raw)} for -$key: parse error")
+                }
+            }
+            call.flags.insert(if key == "y" { "yes" } else { key }, b)
+        } else if explicit {
+            call.flags.insert(key, raw)
+        } else {
+            if i == args.len() { fail usage_error(name, flags, "flag needs an argument: -$key") }
+            call.flags.insert(key, args[i].clone())
+            i += 1
+        }
+    }
+    if i < args.len() {
+        if name == "provider install" { fail CliError { message: "provider install does not accept positional arguments" } }
+        if callback(call.command) || name == "plugins remove" {
+            if args.len() - i > 1 { fail CliError { message: "too many arguments for $name" } }
+            call.root = args[i].clone()
+        }
+    }
+    validate_options(call)?
+    call
+}
+
+priv fn validate_options(c: Call) fails { CliError } {
+    let split = flag(c, "user") != "" || flag(c, "host") != "" || flag(c, "port") != ""
+    let push_split = flag(c, "push-user") != "" || flag(c, "push-host") != "" || flag(c, "push-port") != ""
+    if c.command == "push" {
+        if (flag(c, "destination") != "" || flag(c, "push-destination") != "") && (split || push_split) {
+            fail CliError { message: "--destination already carries the user, host, and port; do not combine it with --user, --host, --port, or their --push-* forms" }
+        }
+        for key in ["skip-import", "skip-pseudonymize", "skip-placeholders", "local-admin"] {
+            if enabled(c, key) || (key == "local-admin" && flag(c, key) != "") {
+                fail CliError { message: "--$key only applies to pull" }
+            }
+        }
+        if flag(c, "db-reset") != "" {
+            fail CliError { message: "--db-reset only applies to pull and clone; a push replaces only the tables it uploads" }
+        }
+        return
+    }
+    if split && flag(c, "destination") != "" {
+        fail CliError { message: "--destination already carries the user, host, and port; do not combine it with --user, --host, or --port" }
+    }
+    if push_split && flag(c, "push-destination") != "" {
+        fail CliError { message: "--push-destination already carries the user, host, and port; do not combine it with --push-user, --push-host, or --push-port" }
+    }
+    if c.command == "init" {
+        for key in ["skip-db", "skip-files"] {
+            if enabled(c, key) { fail CliError { message: "--$key only applies to pull or push, not init" } }
+        }
+        if enabled(c, "skip-import") { fail CliError { message: "--skip-import only applies to pull, not init" } }
+        if flag(c, "local-admin") != "" { fail CliError { message: "--local-admin only applies to pull, not init" } }
+        if enabled(c, "skip-pseudonymize") { fail CliError { message: "--skip-pseudonymize only applies to pull, not init" } }
+        if enabled(c, "allow-pseudonymized-push") { fail CliError { message: "--allow-pseudonymized-push only applies to push, not init" } }
+    }
+    if c.command == "clone" && enabled(c, "skip-pseudonymize") {
+        fail CliError { message: "--skip-pseudonymize only applies to pull; a clone always keeps real data" }
+    }
+    if (c.command == "clone" || c.command == "pull") && enabled(c, "allow-pseudonymized-push") {
+        fail CliError { message: "--allow-pseudonymized-push only applies to push" }
+    }
+    if c.command == "clone" {
+        if enabled(c, "skip-placeholders") { fail CliError { message: "--skip-placeholders only applies to pull; a clone always copies uploads" } }
+        if flag(c, "local-admin") != "" { fail CliError { message: "--local-admin only applies to pull; a clone keeps the logins of the source" } }
+    }
+}

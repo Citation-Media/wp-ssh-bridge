@@ -1,0 +1,63 @@
+namespace bridge
+
+priv fn help() -> str {
+
+    """
+    wp-ssh-bridge syncs WordPress databases and files through SSH-only WordPress hosts.
+
+    Usage:
+      wp-ssh-bridge init [flags]                  Configure this project
+      wp-ssh-bridge pull [flags]                  Pull database and files from the source host
+      wp-ssh-bridge clone [flags]                 Pull as a site clone without dev-mode rewrites
+      wp-ssh-bridge push [flags]                  Push database and files to the target host
+      wp-ssh-bridge provider install [flags]      Regenerate DDEV provider files
+      wp-ssh-bridge provider generate [flags]     Print generated DDEV YAML
+      wp-ssh-bridge domains add --old A --new B   Add pull/push domain mappings
+      wp-ssh-bridge domains list                  Show the configured domain mappings
+      wp-ssh-bridge plugins remove [wordpress-root]
+      wp-ssh-bridge version [--short]
+
+    Common flags:
+      --destination string       Pull source SSH destination: [user@]host[:port], ssh:// URL, or a ~/.ssh/config alias; push alias for --push-destination
+      --host string              Pull source SSH host; push alias for --push-host
+      --port string              Pull source SSH port; push alias for --push-port
+      --user string              Pull source SSH user; push alias for --push-user
+      --config-file string       YAML config file path
+      --remote-path string       Pull source WordPress root; push alias for --push-remote-path
+      --push-destination string  Push target SSH destination
+      --push-host string         Push target SSH host
+      --push-remote-path string  Push target WordPress root
+      --local-wp-path string     Local WordPress root, relative to the project root or absolute
+      --local-url string         Local site URL
+      --push-url string          Push target site URL
+      --skip-search-replace      Leave URLs untouched after the import
+      --project-root string      Project root (default: detected from the working directory)
+      --yes, -y                  Skip the confirmation prompt of a direct DDEV run
+      --clone-images             Include wp-content/uploads in a pull; let a push delete uploads missing locally
+      --skip-db                  Pull/push files only
+      --skip-files               Pull/push database only
+      --skip-import              Pull only; download the database without importing it
+      --force-scp                Use scp/tar instead of rsync even when rsync is available
+      --skip-maintenance-mode    Skip enabling WordPress maintenance mode during write operations
+      --skip-cache-rebuild       Skip rebuilding page builder CSS after the database transfer
+      --skip-placeholders        Pull only; no stand-ins for the images a pull without uploads leaves out
+      --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
+      --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
+      --local-admin string       Pull only; administrator to create in a pseudonymized copy: login:password or none
+                                 (default: admin:admin in DDEV and wp-env, none in standalone mode)
+      --allow-pseudonymized-push Push only; overwrite the target although the local database holds pseudonyms
+      --silent                   Do not prompt; use saved config, environment, and flags
+      --integration string       Pin the runtime: ddev, wp-env, or standalone
+
+    Clone flags:
+      --db-host string           Clone target DB host
+      --db-name string           Clone target DB name
+      --db-user string           Clone target DB user
+      --db-password string       Clone target DB password
+      --db-prefix string         Rename cloned tables to this prefix (default: keep the source prefix)
+      --clean-target             Remove pre-existing target files before syncing
+
+    Run "wp-ssh-bridge init" to configure this project (DDEV, wp-env, or standalone).
+
+    """
+}

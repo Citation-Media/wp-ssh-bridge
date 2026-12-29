@@ -1,0 +1,171 @@
+namespace bridge
+
+priv fn wp_secret_name(raw: str) -> bool {
+    let name = std.text.ascii_lower_str(raw)
+    if name is "database_url" | "wp_redis_url" | "redis_url" | "as3cf_settings" { return true }
+    if credential_suffix(name) { return true }
+    for suffix in ["live", "test", "sandbox", "prod", "production"] {
+        if !name.ends_with(suffix) { continue }
+        let base = name[0..name.len() - suffix.len()].clone()
+        if credential_suffix(base) { return true }
+        if !base.ends_with("_") { return false }
+        name = base[0..base.len() - 1].clone()
+        if credential_suffix(name) { return true }
+        break
+    }
+    if name.ends_with("_id") { name = name[0..name.len() - 3].clone() }
+    let start = (name.rfind("_") ?? name.len())
+    let token = if start < name.len() { name[start + 1..name.len()].clone() } else { name }
+    token is "key" | "keys" | "token" | "salt" | "license" | "licence" | "credential" |
+        "credentials" | "pwd" | "passphrase" | "dsn"
+}
+
+priv fn php_scalar(raw: str) -> bool {
+    let value = std.text.ascii_lower_str(raw.trim())
+    if value is "true" | "false" | "null" { return true }
+    let start: u64 = if value.starts_with("-") { 1 } else { 0 }
+    for i in start..value.len() {
+        let c = value.byte(i)
+        if c != '.' && !std.text.is_ascii_digit(c) { return false }
+    }
+    start < value.len()
+}
+
+priv fn wp_secret_key(raw: str) -> bool {
+    let key = std.text.ascii_lower_str(raw)
+    for word in ["pass", "pwd", "secret", "token", "auth", "license", "licence", "apikey", "api_key",
+        "api-key", "accesskey", "access_key", "access-key", "privatekey", "private_key", "private-key"] {
+        if key.contains(word) { return true }
+    }
+    false
+}
+
+priv fn secret_comment(raw: str) -> bool {
+    let text = std.text.ascii_lower_str(raw)
+    let i: u64 = 0
+    while i < text.len() {
+        let start = text.find_from("define", i) ?? text.len()
+        if start == text.len() { break }
+        i = php_skip(text, start + 6)
+        if php_byte(text, i) != '(' { continue }
+        i = php_skip(text, i + 1)
+        if !php_quote(php_byte(text, i)) { continue }
+        i += 1
+        let end = php_name_end(text, i)
+        if !php_quote(php_byte(text, end)) { continue }
+        let name = raw[i..end]
+        if name.starts_with("DB_") || wp_secret_name(name) { return true }
+    }
+    false
+}
+
+// Only remove a statement that starts its own line after a complete one.
+// Removing the body of an if can make the next statement conditional.
+priv fn whole_php_statement(s: str, start: u64) -> Option<u64> {
+    let line = start
+    while line > 0 && s.byte(line - 1) != '\n' { line -= 1 }
+    if !trim_space(s[line..start]).is_empty() { return .None }
+    let end = line
+    while end > 0 && s.byte(end-1) is ' ' | '\t' | '\r' | '\n' { end -= 1 }
+    if end == 0 { return .Some(line) }
+    let first = end
+    while first > 0 && s.byte(first - 1) != '\n' { first -= 1 }
+    let before = trim_space(s[first..end])
+    for comment in ["//", "#", "*", "/*"] {
+        if before.starts_with(comment) { return .Some(line) }
+    }
+    for ending in [";", "{", "}", ":", "*/", "<?php", "<?"] {
+        if before.ends_with(ending) { return .Some(line) }
+    }
+    .None
+}
+
+priv const LOCAL_VALUE: str = "'wp-ssh-bridge-local'"
+
+priv fn mask_php_string(mut edits: PHPEdits, s: str, start: u64, fallback: u64) -> u64 {
+    if !php_quote(php_byte(s, start)) { return fallback }
+    let (end, _) = php_token(s, start)
+    php_edit(mut edits, s, start, end, LOCAL_VALUE)
+    end
+}
+
+priv fn mask_php_variable(mut edits: PHPEdits, s: str, start: u64) -> u64 {
+    let end = php_name_end(s, start + 1)
+    let name = std.text.ascii_lower_str(s[start+1..end].clone())
+    let secret = for word in ["pass", "pwd", "pw", "secret", "token", "key", "auth", "credential"] {
+        if name.contains(word) { break true }
+    } else { false }
+    while php_byte(s, end) == '[' {
+        let index = end + 1
+        end = index
+        while end < s.len() && !(s.byte(end) is ']' | '\n') { end += 1 }
+        if php_byte(s, end) != ']' { return start + 1 }
+        if wp_secret_key(s[index..end]) { secret = true }
+        end += 1
+    }
+    let eq = php_skip(s, end)
+    if !secret || php_byte(s, eq) != '=' { return start + 1 }
+    mask_php_string(mut edits, s, php_skip(s, eq + 1), start + 1)
+}
+
+priv fn mask_php_constant(mut edits: PHPEdits, s: str, at: u64, header: PHPHeader) -> u64 {
+    let name = header.name
+    let database = name.starts_with("DB_")
+    let secret = database || wp_secret_name(name)
+    if header.kind is .Environment {
+        let (end, _) = php_token(s, header.quote)
+        if secret {
+            let closed = end > header.start && s.byte(end - 1) == s.byte(header.quote)
+            php_edit(mut edits, s, header.start, if closed { end - 1 } else { end }, "wp-ssh-bridge-local")
+        }
+        return end
+    }
+    // A non-secret expression can itself contain a secret assignment.
+    if !secret && name != "WP_DEBUG" { return header.start }
+    let (end, after) = php_statement_end(s, header)
+    if (database || name == "WP_DEBUG") && after > end {
+        if whole_php_statement(s, at) is .Some(line) {
+            let last = php_eol(s, after)
+            php_edit(mut edits, s, line, last, "")
+            return last
+        }
+    }
+    if name == "WP_DEBUG" {
+        php_edit(mut edits, s, header.start, end, " false")
+    } else if database || !php_scalar(s[header.start..end]) {
+        php_edit(mut edits, s, header.start, end, " 'wp-ssh-bridge-local-$name'")
+    }
+    after
+}
+
+priv fn mask_wp_secrets(s: str) -> str {
+    let edits = PHPEdits {}
+    let i: u64 = 0
+    while i < s.len() {
+        let (next, comment) = php_token(s, i)
+        if next > i {
+            if comment {
+                if secret_comment(s[i..next]) {
+                    let marker = if s.byte(i + 1) == '*' && s.byte(i) == '/' {
+                        "/* value removed by wp-ssh-bridge */"
+                    } else { "// value removed by wp-ssh-bridge" }
+                    php_edit(mut edits, s, i, next, marker)
+                }
+            } else if php_quote(s.byte(i)) && next > i + 1 && s.byte(next - 1) == s.byte(i) {
+                let arrow = php_skip(s, next)
+                if php_at(s, arrow, "=>") && wp_secret_key(s[i + 1..next - 1]) {
+                    i = mask_php_string(mut edits, s, php_skip(s, arrow + 2), next)
+                    continue
+                }
+            }
+            i = next
+        } else if s.byte(i) == '$' {
+            i = mask_php_variable(mut edits, s, i)
+        } else if php_header(s, i) is .Some(header) {
+            i = mask_php_constant(mut edits, s, i, header)
+        } else {
+            i += 1
+        }
+    }
+    php_finish(move edits, s)
+}

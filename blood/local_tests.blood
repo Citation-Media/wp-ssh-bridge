@@ -1,0 +1,119 @@
+namespace bridge
+
+priv fn local_test_session(rt: Runtime) -> Session needs { std.sys.Fs } fails { HostError } {
+    let transfer = Transfer {
+        runtime: rt.clone(), root: rt.root.clone(), wordpress: "", clone: false,
+        files: true, database: true, importing: true, clean: false, scp: false,
+    }
+    Session { cfg: default_config(), t: transfer, local: local_state(rt)? }
+}
+
+test "wp-env folds compose paths and retains the development tree and unique mount exclusions" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/cache")?
+        std.sys.Fs.make_dir_all("/project/node_modules/.bin")?
+        std.sys.Fs.make_dir_all("/dev/Client Projects/core")?
+        std.sys.write_text("/project/node_modules/.bin/wp-env", "")?
+        std.sys.write_text("/project/.wp-env.json", r#"{"plugins":["./plugin"],"themes":[]}"#)?
+        std.sys.write_text("/project/.wp-env.override.json", r#"{"plugins":["./plugin"],"themes":["./theme"],"mappings":{"wp-content/data":"./data"}}"#)?
+        let compose = "services:\n  wordpress:\n    volumes:\n      - >-\n        /dev/Client\n        Projects/core:/var/www/html\n"
+        compose.push("      - '/host/a:/var/www/html/wp-content/plugins/a'\n      - /host/mu:/var/www/html/wp-content/mu-plugins\n")
+        compose.push("      - /host/tests:/var/www/html\n      - /host/a:/var/www/html/wp-content/plugins/a\n")
+        std.sys.write_text("/cache/docker-compose.yml", compose)?
+        let status = r#"{"installPath":"/cache","runtime":"docker","status":"running","urls":{"development":"http://localhost:8888/"}}"#
+        let s = local_test_session(Runtime { root: "/project", mode: "wp-env", wp_env: status })?
+        assert wp_env_tree(s) == "/dev/Client Projects/core"
+        assert local_root(s) == wp_env_tree(s)
+        assert download_dir(s) == "/dev/Client Projects/core/.wp-ssh/.downloads"
+        assert local_url(s) == "http://localhost:8888"
+        assert local_mounts(s) == "plugins and themes and mappings"
+        assert wp_env_mounts(s) == ["wp-content/plugins/a", "wp-content/mu-plugins"]
+        assert container_wp_path(s) == "/var/www/html"
+        assert container_path(s, download_dir(s)) == .Some("/var/www/html/.wp-ssh/.downloads")
+        assert container_path(s, "/dev/Client Projects/core-2").is_none()
+        assert container_path(s, "/dev/Client Projects/core/../elsewhere").is_none()
+        wp_env_check(s)?
+        let cmd = WPCommand { side: "local", mode: "silent", args: ["core", "is-installed"] }
+        let argv = local_wp_argv(s, s.t.root, local_root(s), cmd)?
+        assert argv == ["/project/node_modules/.bin/wp-env", "run", "cli", "wp", "--path=/var/www/html", "--allow-root", "--skip-plugins", "--skip-themes", "core", "is-installed"]
+        s.cfg.values.insert("local_wp_path", "unmounted")
+        assert (try wp_env_check(s)).is_err()
+        assert (try plugin_path(s)).is_err()
+        assert (try local_wp_argv(s, s.t.root, local_root(s), cmd)).is_err()
+    }
+}
+
+test "wp-env stopped or Playground status cannot fall through to host WP-CLI" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/cache/WordPress")?
+        for raw in [r#"{"installPath":"/cache","runtime":"playground","status":"running"}"#,
+            r#"{"installPath":"/cache","status":"stopped"}"#, r#"{"installPath":"/other","status":"running"}"#] {
+            let session = local_test_session(Runtime { root: "/project", mode: "wp-env", wp_env: raw.clone() })?
+            assert (try wp_env_check(session)).is_err()
+        }
+        assert (try local_state(Runtime { root: "/project", mode: "wp-env", wp_env: "{}" })).is_err()
+    }
+}
+
+test "DDEV and standalone WP commands keep overrides and extension flags scoped to the call" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let s = local_test_session(Runtime { root: "/project", mode: "ddev", docroot: "public", url: "https://demo.ddev.site" })?
+        assert local_root(s) == "/project/public" && container_wp_path(s) == "/var/www/html/public"
+        assert download_dir(s) == "/project/.ddev/.downloads"
+        assert local_url(s) == "https://demo.ddev.site"
+        std.sys.Env.Test.set("DDEV_PRIMARY_URL", "https://demo.test:8443/")
+        std.sys.Env.Test.set("DDEV_PRIMARY_URL_WITHOUT_PORT", "https://demo.test/")
+        assert local_url(s) == "https://demo.test"
+        s.cfg.values.insert("local_url", "https://override.test//")
+        assert local_url(s) == "https://override.test"
+        s.t.wordpress = "/project/another site"
+        assert plugin_path(s)? == "/project/another site"
+        let cmd = WPCommand { side: "local", mode: "extensions", args: ["elementor", "flush-css"] }
+        let argv = local_wp_argv(s, s.t.root, local_root(s), cmd)?
+        assert argv == ["ddev", "wp", "--path=/var/www/html/public", "--allow-root", "elementor", "flush-css"]
+        let standalone = local_test_session(Runtime { root: "/project", mode: "standalone" })?
+        assert download_dir(standalone) == "/project/.wp-ssh/.downloads"
+        assert local_wp_argv(standalone, "/project", "/project", cmd)? ==
+            ["wp", "--path=/project", "--allow-root", "elementor", "flush-css"]
+    }
+}
+
+test "plugin inventory skips PHP warning banners and rejects missing JSON" {
+    let text = "Warning: [debug] Constant WP_DEBUG already defined\n"
+    text.push(r#"[{"name":"a","status":"active"},{"name":"b","status":"inactive"},{"name":"","status":"ignored"}]"#)
+    let statuses = std.json.decode<Map<str,str>>(plugin_inventory(text)?)?
+    assert statuses.len() == 2 && statuses.get("a")? == "active" && statuses.get("b")? == "inactive"
+    assert (try plugin_inventory("PHP Warning: no JSON")).is_err()
+}
+
+test "local Divi cleanup keeps the cache directory and neighboring files" {
+    provide { std.sys.MemFs } {
+        assert clear_local_divi("/site")? == ""
+        std.sys.Fs.make_dir_all("/site/wp-content/et-cache/sub")?
+        std.sys.write_text("/site/wp-content/et-cache/sub/cache.css", "cached")?
+        std.sys.write_text("/site/wp-content/file", "kept")?
+        assert clear_local_divi("/site")? == "cleared"
+        assert clear_local_divi("/site")? == ""
+        assert std.sys.Fs.exists("/site/wp-content/et-cache")?
+        assert std.sys.Fs.read_text("/site/wp-content/file")? == "kept"
+        assert writable_probe("/site/wp-content")
+        check_local_read("/site/wp-content")?
+        assert (try check_local_read("/site/wp-content/file")).is_err()
+    }
+}
+
+test "Divi cleanup ignores a linked cache and unlinks individual links without touching their targets" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/wp-content")?
+        std.sys.Fs.make_dir_all("/shared")?
+        std.sys.write_text("/shared/file.css", "kept")?
+        std.sys.Fs.symlink("/shared", "/site/wp-content/et-cache")?
+        assert clear_local_divi("/site")? == ""
+        assert std.sys.Fs.read_text("/shared/file.css")? == "kept"
+        std.sys.Fs.remove("/site/wp-content/et-cache")?
+        std.sys.Fs.make_dir_all("/site/wp-content/et-cache")?
+        std.sys.Fs.symlink("/shared", "/site/wp-content/et-cache/link")?
+        assert clear_local_divi("/site")? == "cleared"
+        assert std.sys.Fs.read_text("/shared/file.css")? == "kept"
+    }
+}

@@ -1,0 +1,43 @@
+namespace bridge
+
+test "answering init from a pipe replaces a split destination and retries invalid answers" {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.feed_text("\n alias \n/site\n\npublic\nmaybe\nyes\nno\nno")
+        let cfg = parse_config("pull_user: old\npull_host: old.example\n", "project")?
+        prompt_config(mut cfg, "init")?
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert !output.contains("SSH user")
+        assert output.contains("Enter yes or no.\nClone uploads/media [n]: ")
+        assert value(cfg, "pull_destination") == "alias"
+        assert value(cfg, "pull_host") == ""
+        assert value(cfg, "pull_user") == ""
+        assert value(cfg, "local_wp_path") == "public"
+        assert value(cfg, "clone_images") == "true"
+        assert value(cfg, "skip_search_replace") == "false"
+    }
+}
+
+test "configured required values are not prompted and optional values survive EOF" {
+    for command in ["pull", "push", "clone"] {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let side = if command == "push" { "push" } else { "pull" }
+            let cfg = parse_config("${side}_user: deploy\n${side}_host: site\n${side}_remote_path: /wp", "site")?
+            prompt_config(mut cfg, command)?
+            let output = std.sys.Stdio.Capture.stdout_text()?
+            assert !output.contains("SSH user")
+            assert !output.contains("SSH destination")
+            assert !output.contains("WordPress absolute path")
+            assert value(cfg, "${side}_user") == "deploy"
+            assert value(cfg, "${side}_port") == "22"
+        }
+    }
+}
+
+test "end of input terminates missing required prompt" {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.feed_text("\n\n\n")
+        let cfg = default_config()
+        assert (try prompt_config(mut cfg, "push")).is_err()
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("This value is required.")
+    }
+}

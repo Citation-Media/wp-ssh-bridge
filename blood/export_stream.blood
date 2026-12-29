@@ -1,0 +1,183 @@
+namespace bridge
+
+priv fn export_script(s: Session, spec: PseudonymizeSpec) -> str {
+    let d = dump_parameters(s)
+    let program = s.export_wp
+    let order = shell_word(std.text.join(pseudonymize_dump_order(), " "))
+    let skip = shell_word(std.text.join(pseudonymize_schema_only_tables(spec), " "))
+    let script = "set -eu; cleanup() { ${d.cleanup}; }; trap cleanup INT TERM HUP EXIT; cd ${d.directory}; ${d.prelude} ${d.setup} "
+    script.push(select_tables(program, true))
+    script.push(stream_tables(program, order, skip))
+    script.push(" ${d.cleanup}; trap - EXIT")
+    script
+}
+
+priv fn table_prefix_of(raw: str) -> str {
+    last_prefix(script_value(raw, "wp-ssh-table-prefix") ?? "")
+}
+
+priv fn export_header(mut child: std.sys.IoChild, mut chunk: std.bytes.Bytes) -> (str, u64, u64)
+    fails { HostError } {
+    let pos: u64 = 0
+    let start: u64 = 0
+    let prefix = ""
+    loop {
+        if pos >= chunk.len() {
+            if (child.read_stdout_some(mut chunk) ?? 0) == 0 { fail HostError { message: "the source stopped before the export started" } }
+        }
+        let end = std.bytes.find_byte(chunk.view_of(), pos, chunk.len(), '\n')
+        if end > 1048576 { fail HostError { message: "the source printed too much before the export started" } }
+        if end == chunk.len() { pos = end; continue }
+        let line = trim_space(std.text.from_utf8_slice(chunk.view_of()[start..end]) ?? "")
+        pos = end + 1
+        start = pos
+        if line.starts_with("wp-ssh-table-prefix=") { prefix = table_prefix_of(line) }
+        if (try line.strip_prefix("wp-ssh-dump-stream dumps=")) is .Ok(count) {
+            let dumps = std.num.parse_u64(count) ?? 0
+            if dumps == 0 { fail HostError { message: "the source announced no export" } }
+            if prefix.is_empty() { fail HostError { message: "the table prefix of the pull source could not be read" } }
+            return (prefix, dumps, pos)
+        }
+    }
+}
+
+priv struct ExportResult { prefix: str, sql_bytes: u64, report: Map<str, TableReport> }
+
+// Only rewritten bytes reach the gzip writer. Stop at the first valid gzip
+// trailer so a server's logout message cannot become part of the dump.
+priv fn rewrite_export(mut child: std.sys.IoChild, move spec: PseudonymizeSpec, dest: u64) -> ExportResult
+    needs { NativeIO, std.sys.Random, std.tasks.Tasks } fails { HostError } {
+    let chunk = std.bytes.Bytes.with_capacity(131072)
+    let (prefix, dumps, offset) = export_header(mut child, mut chunk)?
+    let f = filter_state(prefix, move spec)?
+    defer f.ids.wipe()
+    let reader = StatementReader { prefix: prefix.clone(), dumps }
+    let decoder = NativeIO.decoder()
+    if decoder == 0 { fail HostError { message: "cannot initialize gzip" } }
+    defer NativeIO.decoder_end(decoder)
+    let input = Vec.filled<u8>(1048576, 0)
+    defer input.zeroize()
+    let counts = Vec.filled<u64>(2, 0)
+    let sql_bytes: u64 = 0
+    let out = std.bytes.Bytes.with_capacity(1048576)
+    loop {
+        if offset == chunk.len() {
+            chunk.clear()
+            offset = 0
+            if (child.read_stdout_some(mut chunk) ?? 0) == 0 { fail HostError { message: "incomplete compressed export" } }
+        }
+        let status = NativeIO.decode(decoder, chunk.view_of()[offset..chunk.len()], mut input.view_of_mut(), mut counts.view_of_mut())
+        if status < 0 { fail HostError { message: "invalid compressed export" } }
+        offset += counts[0]
+        if counts[1] > 0 || status == 1 {
+            if NativeIO.begin_scan() != 0 { fail HostError { message: "cannot initialize export signal mask" } }
+            defer NativeIO.end_scan()
+            if counts[1] > 0 { reader.feed(mut f, input[0..counts[1]], mut out)? }
+            if status == 1 { reader.finish(mut f, mut out)? }
+        }
+        if !out.is_empty() {
+            gzip_write(dest, out.view_of())?
+            sql_bytes += out.len()
+            sql_clear(mut out)
+        }
+        if status == 1 { break }
+    }
+    ExportResult { prefix, sql_bytes, report: f.report }
+}
+
+priv fn receive_export(s: Session, dest: u64) -> ExportResult
+    needs { std.sys.Process, NativeIO, std.sys.Random, std.tasks.Tasks } fails { HostError } {
+    let spec = build_pseudonymize_spec(s.cfg) catch {
+        ConfigError { message } => fail HostError { message }
+    }
+    let cmd = tool_command(s.t.runtime.root, ssh_argv(s, "pull", export_script(s, spec)))
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { .. } => fail HostError { message: "cannot start the pull source export" }
+    }
+    let result = try rewrite_export(mut child, move spec, dest)
+    if result is .Err(HostError { message }) {
+        // Preserve the source's exit status if it already stopped. Otherwise
+        // abort the transfer immediately without buffering the rest of the dump.
+        if (child.try_wait() ?? .None).is_none() {
+            std.sys.IoChild.abort(move child)
+            fail HostError { message: "pseudonymizing the export failed: $message" }
+        }
+    }
+    let out = std.sys.IoChild.close(move child) catch {
+        std.sys.IoError { .. } => fail HostError { message: "the connection to the pull source failed during the export" }
+    }
+    // Never print the remote stderr of a live export, which may quote rows.
+    let status = script_value(out.stderr, "wp-ssh-export-status") ?? ""
+    if status != "" && status != "0" {
+        let n = std.num.parse_u64(status) ?? 1
+        fail HostError { message: "the database export failed on the source with status $n, so nothing was kept" }
+    }
+    let data = match result {
+        .Ok(v) => v
+        .Err(HostError { message }) => fail HostError { message: "pseudonymizing the export failed: $message" }
+    }
+    let error = tool_failure(out.status)
+    if !error.is_empty() { fail HostError { message: "the connection to the pull source failed during the export: $error" } }
+    if status != "0" { fail HostError { message: "the export did not report its status, so nothing was kept" } }
+    data
+}
+
+priv fn stream_export(s: Session) -> ExportResult
+    needs { std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+    NativeIO.no_core()
+    let path = s.dump.local
+    discard_file(path)?
+    let partial = "$path.partial"
+    discard_file(partial)?
+    // Mode 3 lets the writer compress large exports concurrently with filtering.
+    let dest = NativeIO.zopen(partial, 3)
+    if dest == 0 { fail HostError { message: "could not open compressed database dump $partial" } }
+    defer NativeIO.export_done()
+    try {
+        let data = receive_export(s, dest) catch {
+            HostError { message } => { gzip_release(dest); fail HostError { message } }
+        }
+        let marker = export_marker(data.prefix, std.sys.Clock.wall())
+        data.sql_bytes += marker.len()
+        gzip_write(dest, marker) catch {
+            HostError { message } => { gzip_release(dest); fail HostError { message } }
+        }
+        gzip_close(dest)?
+        if NativeIO.sync_file(partial) != 0 { fail HostError { message: "could not flush the pseudonymized database" } }
+        std.sys.Fs.rename(partial, path) catch {
+            std.sys.IoError { kind, .. } => fail local_io("rename", partial, kind)
+        }
+        data
+    } catch {
+        HostError { message } => {
+            stage_remove(partial)
+            fail HostError { message }
+        }
+    }
+}
+
+priv fn report_export(report: Map<str, TableReport>) needs { std.sys.Stdio } {
+    let rows: u64 = 0
+    let dropped: u64 = 0
+    let uncovered: Vec<str> = []
+    let missing: Vec<str> = []
+    for name in report.keys() {
+        let t = report.get(name) ?? continue
+        rows += t.rows
+        dropped += t.dropped
+        let n = t.emails + t.other
+        if t.rule == 0 && n > 0 { uncovered.push("$name ($n)") }
+        for field in t.missing { missing.push("$name.$field") }
+    }
+    ui("info", "Pseudonymized while downloading: $rows rows read in ${report.len()} tables, $dropped rows left out.")
+    if !uncovered.is_empty() {
+        uncovered.sort()
+        ui("warning", "Personal data was replaced in tables no pseudonymization rule covers: ${std.text.join(uncovered, ", ")}. These tables may hold more that the scan cannot recognize; add them to pseudonymize_rules.")
+    }
+    if !missing.is_empty() {
+        missing.sort()
+        ui("warning", "Pseudonymization rules name columns these tables do not have, so nothing was replaced there: ${std.text.join(missing, ", ")}. Check pseudonymize_rules, or the plugin changed its schema.")
+    }
+}

@@ -1,0 +1,124 @@
+namespace bridge
+
+priv fn stage_identifier(name: str) -> str { "`${name.replace("`", "``")}`" }
+
+priv fn stage_drop_query(tables: Vec<str>) -> str {
+    let names: Vec<str> = []
+    for name in tables { names.push(stage_identifier(name)) }
+    "SET FOREIGN_KEY_CHECKS = 0; DROP TABLE ${std.text.join(names, ", ")}"
+}
+
+priv fn stage_blog(blog: str) -> bool {
+    if blog.is_empty() { return true }
+    if blog.len() < 2 || !blog.ends_with("_") { return false }
+    for i in 0..blog.len() - 1 { if !scan_digit(blog.byte(i)) { return false } }
+    true
+}
+
+// Change all table names atomically, then update each site's roles key
+// and every user option carrying the original installation prefix.
+priv fn stage_rename_queries(plan: TablePlan) -> Vec<str> fails { HostError } {
+    let names: Vec<str> = []
+    let queries: Vec<str> = [""]
+    for rename in plan.renames {
+        let table = stage_identifier(rename.destination)
+        names.push("${stage_identifier(rename.original)} TO $table")
+        if !rename.destination.starts_with(plan.final) { fail HostError { message: "invalid database import plan" } }
+        let suffix = rename.destination[plan.final.len()..rename.destination.len()]
+        if suffix.ends_with("options") {
+            let blog = suffix[0..suffix.len()-7]
+            if !stage_blog(blog) { continue }
+            let old = quote_domain("${plan.source}${blog}user_roles")
+            let new = quote_domain("${plan.final}${blog}user_roles")
+            queries.push("UPDATE $table SET option_name = $new WHERE option_name = $old")
+        }
+        if suffix == "usermeta" {
+            let n = plan.source.len()
+            let old = quote_domain(plan.source)
+            let new = quote_domain(plan.final)
+            queries.push("UPDATE $table SET meta_key = CONCAT($new, SUBSTRING(meta_key, ${n + 1})) WHERE BINARY LEFT(meta_key, $n) = $old")
+        }
+    }
+    queries[0] = "RENAME TABLE ${std.text.join(names, ", ")}"
+    queries
+}
+
+priv fn stage_run(s: Session, args: Vec<str>, title: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let _ = local_wp(s, WPCommand { side: "local", mode: "filtered", args: args.clone() }) catch {
+        HostError { message } => {
+            ui("error", "$title failed: $message")
+            fail HostError { message }
+        }
+    }
+}
+
+priv fn stage_apply(s: Session, plan: TablePlan)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    if !plan.drops.is_empty() {
+        let noun = if plan.drops.len() == 1 { "table" } else { "tables" }
+        let title = "Removing ${plan.drops.len()} $noun the imported database does not contain"
+        stage_run(s, ["db", "query", stage_drop_query(plan.drops)], title)?
+        ui("success", "Leftover tables removed")
+    }
+    if !plan.renames.is_empty() {
+        let title = "Renaming cloned tables: ${plan.source} -> ${plan.final}"
+        for query in stage_rename_queries(plan)? {
+            stage_run(s, ["db", "query", query.clone()], title)?
+        }
+        ui("success", "Cloned tables renamed to ${plan.final}")
+    }
+    if plan.kept > 0 {
+        let noun = if plan.kept == 1 { "table" } else { "tables" }
+        let verb = if plan.kept == 1 { "is" } else { "are" }
+        ui("warning", "${plan.kept} $noun the imported database does not contain $verb kept because db_reset is none.")
+    }
+    if plan.unowned > 0 {
+        let noun = if plan.unowned == 1 { "table" } else { "tables" }
+        let verb = if plan.unowned == 1 { "is" } else { "are" }
+        ui("warning", "${plan.unowned} $noun under the prefix ${plan.final} in the target database $verb not part of the clone and no WordPress config at the target used them; they were left in place.")
+    }
+}
+
+priv fn stage_rename_leftovers(mut edits: DumpEdits, renames: Vec<Rename>) {
+    for rename in renames {
+        let columns = edits.leftovers.remove(rename.original) ?? continue
+        edits.leftovers.insert(rename.destination.clone(), move columns)
+    }
+}
+
+priv fn stage_import_path(s: Session) -> str fails { HostError } {
+    let path = s.stage.path
+    if s.t.runtime.mode == "ddev" {
+        if container_path(s, path) is .Some(mapped) { return mapped }
+    } else if s.t.runtime.mode == "wp-env" {
+        let tree = wp_env_tree(s)
+        if tree.is_empty() {
+            fail HostError { message: "wp-env status is unavailable, so the database dump cannot be mapped into the container; start the environment with wp-env start" }
+        }
+        if container_path(s, path) is .Some(mapped) { return mapped }
+        fail HostError { message: "database dump at $path is outside the wp-env WordPress tree at $tree, so the container cannot read it" }
+    }
+    path.clone()
+}
+
+priv fn stage_import(mut s: Session, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    if s.stage.path.is_empty() { fail HostError { message: "invalid database import plan" } }
+    let plan = std.json.decode<TablePlan>(data) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid database import plan" }
+    }
+    stage_run(s, ["db", "import", stage_import_path(s)?], "Importing database into local WordPress")?
+    ui("success", "Local database imported")
+    let dump = std.path.join(download_dir(s), "db.sql.gz")
+    stage_remove(dump)
+    if (try std.sys.Fs.remove(s.stage.path)).is_ok() { s.stage.path = "" }
+    stage_apply(s, plan)?
+    if !plan.renames.is_empty() {
+        if s.stage.edits is .Some(edits) {
+            let updated = edits.clone()
+            stage_rename_leftovers(mut updated, plan.renames)
+            s.stage.edits = .Some(move updated)
+        }
+    }
+}

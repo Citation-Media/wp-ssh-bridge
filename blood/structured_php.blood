@@ -1,0 +1,187 @@
+namespace bridge
+
+// Read PHP serialization as bytes. Class names, references and object
+// payloads are never instantiated, and lengths are checked before slicing.
+priv fn serialized_expect(data: [u8], mut at: u64, byte: u8) fails { std.Malformed } {
+    if at >= data.len() || data[at] != byte { fail std.Malformed { at } }
+    at += 1
+}
+
+priv fn serialized_length(data: [u8], mut at: u64) -> u64 fails { std.Malformed } {
+    let start = at
+    let n: u64 = 0
+    while at < data.len() && scan_digit(data[at]) {
+        if at - start >= 10 { fail std.Malformed { at } }
+        n = n * 10 + (data[at] - '0').to_u64()
+        at += 1
+    }
+    if at == start { fail std.Malformed { at } }
+    serialized_expect(data, mut at, ':')?
+    n
+}
+
+priv fn serialized_body(data: [u8], mut at: u64, opener: u8, closer: u8) -> (u64, u64) fails { std.Malformed } {
+    let n = serialized_length(data, mut at)?
+    serialized_expect(data, mut at, opener)?
+    if n >= data.len() - at { fail std.Malformed { at } }
+    let start = at
+    at += n
+    serialized_expect(data, mut at, closer)?
+    (start, start + n)
+}
+
+priv fn serialized_scalar(data: [u8], mut at: u64) fails { std.Malformed } {
+    at = std.bytes.find_byte(data, at, data.len(), ';')
+    serialized_expect(data, mut at, ';')?
+}
+
+priv fn write_serialized_string(mut out: std.bytes.Bytes, body: [u8]) {
+    out.push_str("s:")
+    out.push_u64(body.len())
+    out.push_str(":\"")
+    out.push_bytes(body)
+    out.push_byte('"')
+}
+
+priv fn serialized_string(data: [u8], mut at: u64, parent: PIIClass, key: bool, mut edits: ValueEdits,
+    ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions, mut stats: ScanStats, depth: u64)
+    -> PIIClass fails { std.Malformed } {
+    let token = at - 2
+    let (start, end) = serialized_body(data, mut at, '"', '"')?
+    serialized_expect(data, mut at, ';')?
+    let body = data[start..end]
+    let class = if key { child_class(parent, body) } else { parent }
+    let changed = if key {
+        structured_key(body, ids, names, keep, mut stats)
+    } else {
+        structured_value(class, body, ids, names, keep, opts, mut stats, depth)
+    }
+    if changed is .Some(bytes) {
+        if !std.bytes.eq(bytes, body) {
+            begin_value_edit(mut edits, data, token, at)
+            write_serialized_string(mut edits.out, bytes)
+            edits.out.push_byte(';')
+        }
+    }
+    class
+}
+
+priv fn serialized_custom(data: [u8], mut at: u64, mut edits: ValueEdits, ids: Identities, names: Names,
+    keep: Set<str>, opts: ScanOptions, mut stats: ScanStats) fails { std.Malformed } {
+    let _ = serialized_body(data, mut at, '"', '"')?
+    serialized_expect(data, mut at, ':')?
+    let length = at
+    let (start, end) = serialized_body(data, mut at, '{', '}')?
+    let body = data[start..end]
+    if redact_text(body, ids, names, keep, opts, mut stats) is .Some(changed) {
+        if !std.bytes.eq(changed, body) {
+            begin_value_edit(mut edits, data, length, end)
+            edits.out.push_u64(changed.len())
+            edits.out.push_str(":{")
+            edits.out.push_bytes(changed)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SerializedFrame { left: u64, parent: PIIClass }
+
+// Each frame counts pairs still to read. A declared count never controls
+// allocation. An integer key inherits its enclosing field (phone lists).
+priv fn scan_serialized(data: [u8], ids: Identities, names: Names, keep: Set<str>, opts: ScanOptions,
+    mut stats: ScanStats, depth: u64) -> Option<Vec<u8>> fails { std.Malformed } {
+    let edits = ValueEdits {}
+    let stack: Vec<SerializedFrame> = []
+    let at: u64 = 0
+    loop {
+        let class = PIIClass.None
+        if !stack.is_empty() {
+            let frame = stack[stack.len()-1]
+            if frame.left == 0 {
+                serialized_expect(data, mut at, '}')?
+                let _ = stack.pop() ?? frame
+                if stack.is_empty() { break }
+                continue
+            }
+            if stack.len() > 64 || at >= data.len() { fail std.Malformed { at } }
+            stack[stack.len()-1].left -= 1
+            let key = data[at]
+            at += 1
+            serialized_expect(data, mut at, ':')?
+            if key == 'i' {
+                serialized_scalar(data, mut at)?
+                class = frame.parent
+            } else if key == 's' {
+                class = serialized_string(data, mut at, frame.parent, true, mut edits, ids, names, keep, opts, mut stats, depth)?
+            } else { fail std.Malformed { at } }
+        }
+        if at >= data.len() { fail std.Malformed { at } }
+        let start = at
+        let kind = data[at]
+        at += 1
+        if kind != 'N' { serialized_expect(data, mut at, ':')? }
+        match kind {
+            'N' => serialized_expect(data, mut at, ';')?,
+            's' => {
+                let _ = serialized_string(data, mut at, class, false, mut edits, ids, names, keep, opts, mut stats, depth)?
+            },
+            'i' | 'd' | 'b' | 'r' | 'R' => {
+                serialized_scalar(data, mut at)?
+                if (kind is 'i' | 'd') && class != .None && class != .Version && !opts.emails_only && at-start > 8 {
+                    begin_value_edit(mut edits, data, start, at)
+                    edits.out.push_str("i:0;")
+                    stats.other += 1
+                }
+            },
+            'E' => {
+                let _ = serialized_body(data, mut at, '"', '"')?
+                serialized_expect(data, mut at, ';')?
+            },
+            'C' => serialized_custom(data, mut at, mut edits, ids, names, keep, opts, mut stats)?,
+            'O' | 'a' => {
+                if kind == 'O' {
+                    let _ = serialized_body(data, mut at, '"', '"')?
+                    serialized_expect(data, mut at, ':')?
+                }
+                let left = serialized_length(data, mut at)?
+                serialized_expect(data, mut at, '{')?
+                stack.push(SerializedFrame { left, parent: class })
+            },
+            _ => fail std.Malformed { at },
+        }
+        if stack.is_empty() { break }
+    }
+    if std.json.skip_ws(data, at) != data.len() { fail std.Malformed { at } }
+    finish_value_edits(move edits, data)
+}
+
+pub struct InvalidLogins { pub message: str }
+
+// Multisite super-admin logins must follow the renamed wp_users records.
+// Leave unknown and kept accounts unchanged, including non-UTF-8 bytes.
+pub fn rename_logins(data: [u8], ids: Identities) -> Vec<u8> fails { InvalidLogins } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let token = std.bytes.find(data, at, data.len(), "s:")
+        if token == data.len() { break }
+        out.push_bytes(data[at..token])
+        at = token + 2
+        let (start, end) = serialized_body(data, mut at, '"', '"') catch {
+            std.Malformed { .. } => fail InvalidLogins { message: "a list of logins is not valid serialized data" }
+        }
+        let login = data[start..end]
+        let name = std.text.from_utf8_slice(login) ?? ""
+        if !name.is_empty() {
+            if ids.login(name) is .Some(p) {
+                if !p.kept {
+                    write_serialized_string(mut out, p.slug())
+                    continue
+                }
+            }
+        }
+        write_serialized_string(mut out, login)
+    }
+    out.push_bytes(data[at..data.len()])
+    std.bytes.Bytes.into_vec(move out)
+}

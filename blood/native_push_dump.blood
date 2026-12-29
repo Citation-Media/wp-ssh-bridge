@@ -1,0 +1,82 @@
+namespace bridge
+
+priv fn push_export_command(s: Session) -> WPCommand
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let cmd = WPCommand { side: "local", mode: "output", args: ["db", "export", "-", "--add-drop-table"] }
+    let prefix = stage_local_prefix(s)
+    if prefix.is_empty() { return cmd }
+    let raw = local_wp(s, WPCommand {
+        side: "local", mode: "output",
+        args: ["db", "query", "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'", "--skip-column-names"]
+    }) ?? ""
+    let tables = installation(stage_table_names(raw)?, prefix)
+    if !tables.is_empty() { cmd.args.push("--tables=${std.text.join(tables, ",")}") }
+    cmd
+}
+
+// Keep SQL on the binary stdout pipe. IoChild drains diagnostics from
+// stderr concurrently and returns them separately when the command exits.
+priv fn push_export_stream(s: Session, argv: Vec<str>, file: u64)
+    needs { std.sys.Process, std.sys.Stdio, NativeIO } fails { HostError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    let child = std.sys.spawn_io(tool_command(s.t.runtime.root, argv), options) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail HostError { message: "exec: ${quoted(argv[0])}: executable file not found in $$PATH" }
+        std.sys.IoError { kind, .. } => fail HostError { message: "${argv[0]}: ${kind.message()}" }
+    }
+    let block = std.bytes.Bytes.with_capacity(131072)
+    try {
+        while child.read_stdout_some(mut block)? > 0 {
+            gzip_write(file, block.view_of())?
+            block.clear()
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.IoChild.abort(move child)
+            fail HostError { message: "reading the local database export failed" }
+        }
+        HostError { message } => {
+            std.sys.IoChild.abort(move child)
+            fail HostError { message }
+        }
+    }
+    let result = std.sys.IoChild.close(move child) catch {
+        std.sys.IoError { .. } => fail HostError { message: "local database export interrupted" }
+    }
+    let message = tool_failure(result.status)
+    if !message.is_empty() {
+        ui("error", "Exporting local database failed: $message")
+        command_text(result.stderr, wp_label(s.t.runtime.mode), true, false)
+        fail HostError { message }
+    }
+    ui("success", "Local database exported")
+}
+
+priv fn push_local_dump(s: Session)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, NativeIO } fails { HostError } {
+    let path = s.dump.local
+    if is_symlink(path) { fail HostError { message: "refusing to push database dump through a symbolic link" } }
+    if std.sys.Fs.exists(path) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "stat $path: ${std.text.ascii_lower_str(kind.message())}" }
+    } { return }
+    let dir = download_dir(s)
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind, .. } => fail HostError { message: "mkdir $dir: ${std.text.ascii_lower_str(kind.message())}" }
+    }
+    let cmd = push_export_command(s)?
+    let argv = local_wp_argv(s, s.t.runtime.root, local_root(s), cmd)?
+    let file = gzip_open(path, true)?
+    push_export_stream(s, argv, file) catch {
+        HostError { message } => {
+            gzip_release(file)
+            stage_remove(path)
+            fail HostError { message }
+        }
+    }
+    gzip_close(file) catch {
+        HostError { message } => {
+            stage_remove(path)
+            fail HostError { message }
+        }
+    }
+}

@@ -1,0 +1,125 @@
+namespace bridge
+
+// Each step completes before the next starts. A failed operation unwinds
+// to the session guard, including maintenance and SSH master cleanup.
+priv fn warn_data(cfg: Config) needs { Platform } fails { HostError } {
+    if value(cfg, "skip_pseudonymize") == "true" {
+        send("warning", "Pseudonymization is off: this pull transfers real personal data to this machine.")?
+    }
+}
+
+priv fn post_pull(t: Transfer, cfg: Config) needs { Platform, std.sys.Fs } fails { HostError } {
+    // Hooks point DDEV at the local DB. Align its prefix before running WP.
+    if !t.clone { step("hooks")? }
+    align_prefix(t, cfg)?
+    if !t.clone { url_constants(t, cfg)? }
+    local_urls(t, cfg)?
+    if !t.clone { plugins(t.root, cfg)? }
+}
+
+priv fn pull(c: Call, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
+    needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError } {
+    let clone = t.clone
+    let database = t.database
+    let files = t.files
+    let importing = t.importing
+    let clean = t.clean
+    if !database && !files { return }
+
+    if !clone { confirm_real_data(cfg)? }
+    preflight(t, cfg, "pull")?
+    step("transport-pull")?
+    // Capture the previous installation before replacing wp-config.php.
+    if importing { step(if clone { "read-target" } else { "read-prefix" })? }
+    if database {
+        if !clone { warn_data(cfg)? }
+        database_pull(cfg, lock)?
+    }
+    if files {
+        sync_files(t, cfg, false)?
+        if !clone {
+            step("placeholders")?
+            if t.runtime.mode == "ddev" { pull_php(cfg)? }
+        }
+    }
+    if clone {
+        if importing || files { clone_config(cfg)? }
+    } else {
+        step("hooks")?
+    }
+    let active = enable_maintenance(.Local, importing && !enabled(c, "skip-maintenance-mode"), clean)?
+    defer disable_maintenance(active)
+    if importing {
+        let plan = plan_import(t, cfg)?
+        send("import", std.json.encode(plan))?
+    } else {
+        clear_prefix()?
+    }
+    post_pull(t, cfg)?
+    if importing {
+        if !clone { local_admin(t.runtime.mode, cfg)? }
+        rebuild_caches(.Local, cfg)
+    }
+}
+
+priv fn push(c: Call, t: Transfer, cfg: Config) needs { Platform } fails { HostError, ConfigError } {
+    let database = t.database
+    let files = t.files
+    if !database && !files { return }
+    preflight(t, cfg, "push")?
+    step("transport-push")?
+    if database { step("check-prefix")? }
+    let active = enable_maintenance(.Remote, !enabled(c, "skip-maintenance-mode"), false)?
+    defer disable_maintenance(active)
+    if database {
+        // Only a DDEV callback is entitled to reuse an existing dump.
+        step("discard-dump")?
+        database_push(cfg)?
+    }
+    if files { sync_files(t, cfg, true)? }
+    if database {
+        post_push(cfg)?
+        rebuild_caches(.Remote, cfg)
+    }
+}
+
+priv fn provider_step(command: str, t: Transfer, cfg: Config, lock: std.sync.Mutex<Session>)
+    needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError, ConfigError, CliError } {
+    match command {
+        "provider info" => {}
+        "provider auth" => preflight(t, cfg, "auth")?
+        "provider db-pull" | "provider files-pull" => {
+            confirm_real_data(cfg)?
+            preflight(t, cfg, "pull")?
+            step("transport-pull")?
+            if command == "provider db-pull" {
+                warn_data(cfg)?
+                database_pull(cfg, lock)?
+            } else {
+                sync_files(t, cfg, false)?
+                step("placeholders")?
+                pull_php(cfg)?
+            }
+        }
+        "provider files-import" => send("success", "File import skipped; files already synced")?
+        "provider post-pull" => {
+            post_pull(t, cfg)?
+            local_admin(t.runtime.mode, cfg)?
+            rebuild_caches(.Local, cfg)
+        }
+        "provider db-push" | "provider files-push" => {
+            let database = command == "provider db-push"
+            preflight(t, cfg, "push")?
+            if database { step("check-prefix")? }
+            step("transport-push")?
+            if database { database_push(cfg)? } else { sync_files(t, cfg, true)? }
+        }
+        "provider post-push" => {
+            post_push(cfg)?
+            rebuild_caches(.Remote, cfg)
+        }
+        "provider sanitize-config" => sanitize_local()?
+        "provider remove-blocked-plugins" => plugins(t.root, cfg)?
+        _ => fail CliError { message: "unknown provider runtime command ${quoted(command)}" }
+    }
+}
