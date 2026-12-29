@@ -6,7 +6,7 @@ sidebar:
   icon: layers
 ---
 
-`wp-ssh-bridge` is one Go binary that orchestrates tools you already trust: OpenSSH for the connection, WP-CLI for the database and URL work, and rsync for the files. It adds the sequencing, the environment awareness, and the cleanup that a hand-written script usually gets wrong the third time you need it.
+`wp-ssh-bridge` is a single native binary that orchestrates tools you already trust: OpenSSH for the connection, WP-CLI for the database and URL work, and rsync for the files. It adds the sequencing, the environment awareness, and the cleanup that a hand-written script usually gets wrong the third time you need it.
 
 ## The problem it solves
 
@@ -105,6 +105,10 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
   </Tab>
 </Tabs>
 
+## An already installed database
+
+[`pseudonymize`](/docs/commands/pseudonymize) runs the same filter against local WP-CLI. It stages the filtered export separately from any pending pull and checks the prefix, stored `siteurl`, push marker and table inventory before importing. The default preview stops after these checks. With `--apply URL`, the CLI rewrites the installed database, flushes the object cache and verifies the marker. It leaves files and URLs alone. Check the actual database connection and keep a separate backup because a copied site can have the same URL as production.
+
 ## Transports
 
 **rsync** is the default for files and the preferred path for the database transfer. Normal pulls mirror the source with `--delete`, so files removed on the source also disappear locally. Log files anywhere in the WordPress tree are hidden sender-side, so they are never copied and are cleaned up locally, while local-only state such as `.ddev/` and its own logs survives.
@@ -117,7 +121,7 @@ If remote `wp` is missing or unusable, the CLI downloads `wp-cli.phar` into the 
 - A pull never writes to the source host, apart from temporary files that are deleted again.
 - A pull replaces personal data while the export streams in, so no file on either side holds production users, customers, or orders. It stops and keeps nothing when it cannot fully process the dump. A clone keeps real data unless asked otherwise. See [Pseudonymization](/docs/pseudonymization).
 - A push stops before it overwrites a target with pseudonyms, unless `--allow-pseudonymized-push` says otherwise.
-- After a pseudonymized import, standalone enables the [default administrator](/docs/pseudonymization#log-in-after-a-pull) only for recognized development hosts in `local_url`. A push locks the password of any administrator created by the pull.
+- After a pseudonymized pull, standalone enables the [default administrator](/docs/pseudonymization#log-in-after-a-pull) only for recognized development hosts in `local_url`. An in-place rewrite checks the stored `siteurl` instead. A push locks the password of the administrator created by either command.
 - In a direct run, maintenance mode wraps every database import into an installed WordPress site, on both sides, and is lifted even when the run fails. A local WordPress root or target without an installed site, such as an empty directory or a new database, has nothing to protect and is imported without it.
 - Remote temporary files and the MariaDB compatibility shim are removed on success and by a cleanup trap on failure.
 - PHP functions a host disables are re-enabled only for the export step's WP-CLI processes that need them, never in the host's PHP configuration.

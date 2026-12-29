@@ -7,7 +7,7 @@ The CLI only needs SSH, so there is no SFTP server. Each host runs `sshd` and gi
 ## Requirements
 
 - Docker with Compose v2
-- Go, to build the CLI under test
+- [Blood and its native dependencies](../blood/README.md) or a prebuilt CLI
 - Optional: DDEV, or Node.js/npm, plus `jq`, for the local runtime projects
 
 ## Start
@@ -19,16 +19,16 @@ e2e/wpsb-e2e test
 
 `up` does four things:
 
-1. It builds the CLI from the working tree, once for this machine and once for Linux.
+1. It builds the CLI for the host. A matching Linux host shares that binary with Docker. Other hosts use a separate Linux build in Docker.
 2. It generates a throwaway login key and host key in `e2e/.state/`.
 3. It starts the hosts.
 4. It seeds them.
 
-After changing Go code, run `e2e/wpsb-e2e build`. The containers pick up the new binary without a restart.
+After changing the CLI, run `e2e/wpsb-e2e build`. The containers pick up the new binary without a restart.
 
 ### Test a prebuilt executable
 
-On Linux, set `WPSB_E2E_BINARY` to an executable that runs both on this machine and in the Debian containers. The harness stages the same bytes for both. With the stack running you can switch builds without restarting the containers.
+Set `WPSB_E2E_LINUX_BINARY` to supply a separate executable for the container architecture and skip the Docker build. On Linux, set `WPSB_E2E_BINARY` to an executable that runs both on this machine and in the Debian containers. The harness stages the same bytes for both. With the stack running you can switch builds without restarting the containers.
 
 ```bash
 scripts/build-blood.sh --static
@@ -78,7 +78,7 @@ Scenarios come in three suites:
 
 `e2e/wpsb-e2e test ddev` runs a suite, `e2e/wpsb-e2e test all` runs all three, and `e2e/wpsb-e2e test pull clone-db-prefix` runs single scenarios. `e2e/wpsb-e2e test --list` lists them all. Each scenario reseeds the machines it uses. The output of the CLI goes to `e2e/.state/last-run.log`.
 
-In CI, `.github/workflows/ci.yml` runs each suite as its own job, in parallel. The suites start only after the unit tests and lint have passed, and only when Go code, `go.mod`, `e2e/`, or the workflow itself changed. A runner has no global DDEV configuration or SSH agent that could get in the way. When a job fails, the log and the container output are uploaded as an artifact.
+In CI, `.github/workflows/ci.yml` runs each suite as its own job, in parallel. The suites start only after the unit tests and lint have passed, and only when `blood/`, `scripts/`, `e2e/`, the Blood setup action or the workflow itself changed. Each suite uses the tested Linux binary. A runner has no global DDEV configuration or SSH agent that could get in the way. When a job fails, the log and the container output are uploaded as an artifact.
 
 Seed a machine by hand with `e2e/wpsb-e2e seed <machine>`. The machines are:
 

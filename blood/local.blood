@@ -46,14 +46,14 @@ priv fn plugin_call(s: Session, args: Vec<str>, mode: str) -> str
     wp_at(s, s.t.root, s.local.plugin_path, cmd)?
 }
 
-priv fn list_local_plugins(s: Session) -> str
+priv fn list_local_plugins(s: Session, required: bool) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { HostError } {
-    if !marker(std.path.join(s.local.plugin_path, "wp-config.php")) { return "{}" }
+    if !required && !marker(std.path.join(s.local.plugin_path, "wp-config.php")) { return "{}" }
     let args: Vec<str> = ["plugin", "list", "--format=json", "--fields=name,status"]
     // A freshly imported database can have stale update transients.
     // Cleanup needs only local activation state. Older WP-CLI versions
     // reject the flag, in which case retain the original inventory call.
-    if s.dump.side == "pull" {
+    if required || s.dump.side == "pull" {
         let local = args.clone()
         local.push("--skip-update-check")
         if (try plugin_call(s, local, "details")) is .Ok(output) {
@@ -115,7 +115,7 @@ priv fn local_step(mut s: Session, key: str, data: str)
         },
         "check-wp-cli" => local_check(s, "wp-cli")?,
         "plugin-root" => s.local.plugin_path = plugin_path(s)?,
-        "list-plugins" => s.output = list_local_plugins(s)?,
+        "list-plugins" => s.output = list_local_plugins(s, false)?,
         "wp-plugins" => {
             let args = std.json.decode<Vec<str>>(data) catch {
                 std.json.Bad { .. } => fail HostError { message: "invalid plugin arguments" }

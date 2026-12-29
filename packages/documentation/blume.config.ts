@@ -79,7 +79,7 @@ export default defineConfig({
         "",
         "Reach for wp-ssh-bridge when a developer needs a copy of a live WordPress site in a local environment (DDEV, wp-env, or a plain checkout), wants to push a local site to a remote target, or has to clone a site from one host to another. It works over plain SSH with WP-CLI and rsync and needs nothing installed on the server.",
         "",
-        `Install the latest release with \`curl -fsSL ${site}/install.sh | sh\`, then run \`wp-ssh-bridge init\` in the project and \`wp-ssh-bridge pull --silent\`. The command pages below cover pull, push, and clone for every runtime.`,
+        `Install the latest release with \`curl -fsSL ${site}/install.sh | sh\`, then run \`wp-ssh-bridge init\` in the project and \`wp-ssh-bridge pull --silent\`. Use \`wp-ssh-bridge config schema\` to discover settings. For an existing development copy, \`wp-ssh-bridge pseudonymize\` previews a local rewrite. Verify the database and back it up before applying.`,
       ].join("\n"),
     },
     // Publishing the project's agent skill here makes it installable without
@@ -93,7 +93,7 @@ export default defineConfig({
       route: "/mcp",
       name: "wp-ssh-bridge docs",
       instructions:
-        "Documentation for the wp-ssh-bridge CLI, which pulls, pushes, and clones WordPress databases and files over SSH. Use search_docs to find the command page (pull, push, clone) or the configuration reference before answering questions about flags, config keys, environment variables, or DDEV and wp-env behaviour.",
+        "Documentation for the wp-ssh-bridge CLI, which pulls, pushes, and clones WordPress databases and files over SSH. Use search_docs to find the command page (pull, push, clone, pseudonymize) or the configuration reference before answering questions about flags, config keys, environment variables, or DDEV and wp-env behaviour.",
     },
   },
 

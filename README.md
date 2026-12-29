@@ -1,13 +1,13 @@
 # WP SSH Bridge
 
-`wp-ssh-bridge` is a Go CLI that pulls and pushes WordPress databases and files over SSH, for hosts that offer nothing but SSH. It is a single binary on your machine and works with DDEV, wp-env, or a standalone WordPress checkout.
+`wp-ssh-bridge` is a Blood CLI that pulls and pushes WordPress databases and files over SSH, for hosts that offer nothing but SSH. It is a single binary on your machine and works with DDEV, wp-env, or a standalone WordPress checkout.
 
 ## Documentation
 
 The documentation lives at **https://wp-ssh-bridge.citation.media**. This README only covers installing the CLI and working on this repository.
 
 - [Quickstart](https://wp-ssh-bridge.citation.media/docs/quickstart) and [Installation](https://wp-ssh-bridge.citation.media/docs/installation)
-- Commands: [pull](https://wp-ssh-bridge.citation.media/docs/commands/pull), [push](https://wp-ssh-bridge.citation.media/docs/commands/push), [clone](https://wp-ssh-bridge.citation.media/docs/commands/clone), and [Migrate a site](https://wp-ssh-bridge.citation.media/docs/migrate-a-site)
+- Commands: [pull](https://wp-ssh-bridge.citation.media/docs/commands/pull), [push](https://wp-ssh-bridge.citation.media/docs/commands/push), [clone](https://wp-ssh-bridge.citation.media/docs/commands/clone), [pseudonymize an existing copy](https://wp-ssh-bridge.citation.media/docs/commands/pseudonymize), and [Migrate a site](https://wp-ssh-bridge.citation.media/docs/migrate-a-site)
 - [Configuration](https://wp-ssh-bridge.citation.media/docs/configuration): every config key, environment variable, and flag
 - [How it works](https://wp-ssh-bridge.citation.media/docs/how-it-works): runtime detection, the pipelines, and the safety rules
 - [SSH access](https://wp-ssh-bridge.citation.media/docs/ssh-access) and [Troubleshooting](https://wp-ssh-bridge.citation.media/docs/troubleshooting)
@@ -36,8 +36,7 @@ This repository is a monorepo:
 
 | Part | Location |
 | --- | --- |
-| Go CLI | `cmd/wp-ssh-bridge/`, `internal/`, `go.mod` at the root |
-| Standalone Blood CLI | [`blood/`](blood/README.md) |
+| Blood CLI | [`blood/`](blood/README.md) |
 | Documentation pages | [`docs/`](docs/) |
 | Documentation site (Blume) | [`packages/documentation/`](packages/documentation/) |
 | npm wrapper | [`packages/npm/`](packages/npm/) |
@@ -45,12 +44,13 @@ This repository is a monorepo:
 
 ## Development
 
-```bash
-go test ./...
-go build ./cmd/wp-ssh-bridge
-```
+Use [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang, zlib and libdeflate. The [build guide](blood/README.md) covers dependencies, tests and benchmarks.
 
-The [Blood build guide](blood/README.md) covers building the standalone executable and testing both implementations against the same projects. See the [benchmark results](blood/BENCHMARKS.md) for measurements and reproduction steps.
+```bash
+(cd blood && blood pkg fetch)
+scripts/build-blood.sh
+dist/wp-ssh-bridge version
+```
 
 Work on the documentation site:
 

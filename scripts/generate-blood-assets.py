@@ -14,16 +14,22 @@ def main():
     parser.add_argument("--date")
     options = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    app = root / "internal/app"
-    provider = (app / "provider.go").read_text()
-    version = (root / "internal/version/version.go").read_text()
-    settings = dict(re.findall(r'(Version|Commit|Date)\s*=\s*"([^"]+)"', version))
-    tag = options.version or settings["Version"]
-    commit = options.commit or settings["Commit"]
-    date = options.date or settings["Date"]
+    assets = root / "blood/assets"
+    tag = options.version or "dev"
+    commit = options.commit or "local"
+    date = options.date or "unknown"
+    plugins = (assets / "blocked-plugins.txt").read_text()
+    if options.check:
+        page = (root / "docs/troubleshooting/blocked-plugins.mdx").read_text()
+        expected = [line.split("#")[0].strip() for line in plugins.splitlines()]
+        expected = sorted(slug for slug in expected if slug)
+        documented = re.findall(r"^```text\n(.*?)^```$", page, re.M | re.S)
+        if sorted(" ".join(documented).split()) != expected or f"These {len(expected)} slugs" not in page:
+            parser.error("blocked-plugins.mdx must list every built-in slug once and give the correct count")
     values = {
-        "plugin_list": provider.split("const defaultPluginList = `", 1)[1].split("`", 1)[0],
-        "source_images": (app / "assets/source-images.php").read_text(),
+        "config_schema": (assets / "config-schema.json").read_text(),
+        "plugin_list": plugins,
+        "source_images": (assets / "source-images.php").read_text(),
         "build_version": tag,
         "build_details": f"wp-ssh-bridge {tag} ({commit}, {date})",
     }

@@ -32,11 +32,10 @@ test "a clone never persists the password or changes the real-data safeguards" {
 
 test "only explicit plugin removal accepts another WordPress root" {
     let rt = Runtime { mode: "ddev", root: "/project", docroot: "public" }
-    for cmd in ["post-pull", "remove-blocked-plugins"] {
-        let c = parse(["provider", cmd.clone(), "other"], "bridge", CliDisplay {})?
-        let t = transfer(c, rt, rt.root)
-        assert t.wordpress == (if cmd == "post-pull" { "" } else { "other" })
-    }
+    let callback = parse(["provider", "post-pull", "other"], "bridge", CliDisplay {})?
+    assert transfer(callback, rt, rt.root).wordpress == ""
+    let remove = parse(["plugins", "remove", "other"], "bridge", CliDisplay {})?
+    assert transfer(remove, rt, rt.root).wordpress == "other"
 }
 
 test "init and domain edits preserve existing credentials while pulls use the environment" {

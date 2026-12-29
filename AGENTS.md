@@ -1,12 +1,12 @@
 # Agent Instructions
 
-This repository maintains `wp-ssh-bridge`, a Go CLI for pulling and pushing WordPress databases and files over SSH, with DDEV provider integration.
+This repository maintains `wp-ssh-bridge`, a Blood CLI for pulling and pushing WordPress databases and files over SSH, with DDEV provider integration.
 
-It is a monorepo with two parts:
+It is a monorepo:
 
 | Part | Location | What it is |
 | --- | --- | --- |
-| Application | `cmd/`, `internal/`, `go.mod` at the repository root | The Go CLI. It stays at the root because that is what its module path and `go install` resolve to. |
+| Application | `blood/` | The Blood CLI with native bindings in `blood/os.c`. See `blood/README.md` for build requirements. |
 | Documentation | `packages/documentation` | The Blume site that renders the MDX pages. An npm workspace. |
 | npm wrapper | `packages/npm` | The `@citation-media/wp-ssh-bridge` npm package. Ships no binary; downloads the release matching its own version. Its `bin` stays `wp-ssh-bridge`, so commands are unaffected by the scope. |
 | Documentation content | `docs/` | The MDX pages themselves, deliberately outside the site package. |
@@ -36,21 +36,21 @@ The skill lives in `skills/wp-ssh-bridge-cli/`, the agentskills.io layout, and r
 
 Editing the skill therefore ships it on the next docs deploy. A `SKILL.md` with an invalid `name` or `description` is skipped with a build warning instead of published. Keep the layout as `skills/<name>/SKILL.md`: both APM and `npx skills` recognize it, and moving it would break all three routes.
 
-When changing the embedded default blocked-plugin list, update the list and its tests. Do not mirror specific default plugin slugs into the skill unless agents need to mention them to operate or troubleshoot the CLI.
+Edit built-in assets in `blood/assets/` and regenerate `blood/assets.blood` with `python3 scripts/generate-blood-assets.py`. Update the plugin tests when changing the block list. Do not mirror specific default plugin slugs into the skill unless agents need to mention them to operate or troubleshoot the CLI.
 
-The documentation does list every slug, on `docs/troubleshooting/blocked-plugins.mdx`, because users need to know which plugins vanish from their site. `TestDocumentationListsEveryBlockedPlugin` compares that page against `defaultPluginList` in both directions and checks the count in the prose, so the page cannot drift; adding a plugin without documenting it fails the suite. The page collects slugs from its bare ```text blocks, so give any other example block a title.
+The documentation does list every slug, on `docs/troubleshooting/blocked-plugins.mdx`, because users need to know which plugins vanish from their site. `python3 scripts/generate-blood-assets.py --check` compares that page against `blood/assets/blocked-plugins.txt` in both directions and checks the count in the prose, so the page cannot drift; adding a plugin without documenting it fails the suite. The page collects slugs from its bare ```text blocks, so give any other example block a title.
 
 ## Pseudonymization Adapters
 
-`pull` streams the export over SSH through the filter in `internal/app/pseudonymize_filter.go`, driven by the declarative rules in `internal/app/pseudonymize_adapters.go`. `pseudonymize_scan.go` finds personal data by its shape and `pseudonymize_structured.go` by its key, inside serialized and JSON data. To support another plugin, add an adapter there, checked against the plugin's real schema, and plant its data in `e2e/host/fixtures/shop-data.php`, so `expect_source_holds` and `expect_no_leaks` prove the rule works. Update the coverage table in `docs/pseudonymization.mdx`. Values the site needs as they are, such as an article number, belong in the adapter's `Protect` or a meta rule's `ProtectKeys`; these never spare email addresses.
+`pull` streams the export over SSH through the filter in `blood/filter.blood`, driven by the declarative rules in `blood/adapter_builtin.blood` and `blood/adapter_meta.blood`. `blood/scan.blood` finds personal data by its shape and `blood/structured.blood` by its key, inside serialized and JSON data. To support another plugin, add an adapter there, checked against the plugin's real schema, and plant its data in `e2e/host/fixtures/shop-data.php`, so `expect_source_holds` and `expect_no_leaks` prove the rule works. Update the coverage table in `docs/pseudonymization.mdx`. Values the site needs as they are, such as an article number, belong in the adapter's `Protect` or a meta rule's `ProtectKeys`; these never spare email addresses.
 
-The real data passes through this process, so an error message must never quote a value, and nothing but the finished result may reach a file. Changes to the filter need `go test -race ./internal/app -run 'TestFilter'` and the `pseudonymize-*` scenarios.
+The real data passes through this process, so an error message must never quote a value, and nothing but the finished result may reach a file. Changes to the filter need `scripts/check-blood.sh` on Linux and the `pseudonymize-*` scenarios.
 
 ## Keep The Documentation Site Current
 
 `docs/` holds the public documentation, published at https://wp-ssh-bridge.citation.media. When changing user-facing behavior, update the page that covers it in the same change:
 
-- `docs/commands/{pull,push,clone}.mdx` for command behavior and flags, including the per-runtime tabs.
+- `docs/commands/{pull,push,clone,pseudonymize}.mdx` for command behavior and flags, including the per-runtime tabs.
 - `docs/configuration.mdx` for config keys, environment variables, and flags.
 - `docs/how-it-works.mdx` for the pipeline, runtime detection, and safety rules.
 - `docs/troubleshooting/` for new failure modes and their fixes.
@@ -164,8 +164,8 @@ After changing any of this, run a real build. Neither failure shows up in `npm i
 
 ## Development
 
-- Match the existing Go style and keep changes focused.
-- Run `gofmt` on modified Go files.
-- Run `go test ./...` before finishing code changes. If the sandbox blocks the default Go cache, use a writable cache such as `GOCACHE=/private/tmp/wp-ssh-bridge-go-cache go test ./...`.
+- Match the existing Blood style and keep changes focused.
+- Use the compiler version in `blood/package.blood` and run `blood pkg fetch` from `blood/`.
+- Run `scripts/check-blood.sh` on Linux before finishing CLI changes. On macOS, follow the equivalent checks in `blood/README.md`.
 - Do not commit generated local project files or machine-specific paths.
 - For changes to pull, push, or clone behavior, run `e2e/wpsb-e2e up` once and then `e2e/wpsb-e2e test`. The scenarios run against real SSH, WP-CLI, and MariaDB in Docker and assert on the databases, which unit tests with faked binaries cannot. Add a scenario to `e2e/lib/scenarios.sh` when a change has an observable outcome there.

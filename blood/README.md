@@ -1,12 +1,10 @@
 # Blood CLI
 
-The standalone implementation of wp-ssh-bridge starts at [main.blood](main.blood). It runs without a Go compiler, Go runtime or companion executable. Existing Go installation and release workflows are unchanged. The two builds share command names, configuration files and provider commands.
-
-Blood is a pre-alpha toolchain. The Go executable remains the default for releases. The Blood CLI has been exercised on Linux amd64. Use disposable target sites to verify a new environment before a push or clone.
+The CLI starts at [main.blood](main.blood). Release builds target Linux and macOS 14.4 or newer on amd64 and arm64. Linux binaries are static. The macOS jobs run on Apple Silicon and also produce the Intel build. They set `MACOSX_DEPLOYMENT_TARGET=14.4` with `--target macos-arm64` or `--target macos-x64`. The compiler defaults to macOS 15.0. Blood is a pre-alpha toolchain. Verify a new environment on a disposable site before a push or clone.
 
 ## Build
 
-Install [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang and the development files for zlib and libdeflate. On Debian and Ubuntu the packages are `zlib1g-dev` and `libdeflate-dev`. The [manifest](package.blood) pins the toolchain and [package.lock](package.lock) pins the Blood image and SVG packages. The first build needs access to those packages. From the repository root on Linux, run
+Install [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang and the development files for zlib and libdeflate. On Debian and Ubuntu install `clang zlib1g-dev libdeflate-dev`. On Apple Silicon install Xcode command line tools and run `brew install libdeflate`. The [manifest](package.blood) pins the toolchain and [package.lock](package.lock) pins the Blood image and SVG packages. The first build needs access to those packages. From the repository root on Linux, run
 
 ```bash
 (cd blood && blood -V && blood pkg fetch)
@@ -19,11 +17,11 @@ Omit `--static` for a release build using the system libraries. Use `scripts/bui
 
 For libraries outside the system search path, point `BLOOD_CC` at a Clang wrapper that passes `-I` for the directories containing `zlib.h` and `libdeflate.h`, and `-L` for their libraries. Export it before building or testing. The wrapper must forward all arguments to Clang.
 
-The Linux static build needs static libc, zlib and libdeflate archives. This build runs in the Debian test image and on a host with a newer glibc. Keep the [libdeflate license](licenses/libdeflate.txt) alongside the binary when distributing it. The build script copies it to `dist/libdeflate.txt`. GNU ld can warn about dynamic loading in Blood's runtime. The public release process still builds the Go CLI for Linux and macOS.
+The Linux static build needs static libc, zlib and libdeflate archives. This build runs in the Debian test image and on a host with a newer glibc. Keep the [libdeflate license](licenses/libdeflate.txt) alongside the binary when distributing it. The build script copies it to `dist/libdeflate.txt`. GNU ld can warn about dynamic loading in Blood's runtime. Release archives include the compiler notices and library licenses.
 
 ## Terminal help and completion
 
-The Blood build uses the built-in `cli` package to generate command help, spelling suggestions and completion scripts. Use `wp-ssh-bridge pull -h` in a terminal for the short form or `wp-ssh-bridge pull --help` for the full page. Use `--help-all` to include hidden options and provider callbacks. For help in a pipe, use `wp-ssh-bridge help pull` or `wp-ssh-bridge help domains add`. Redirecting the older `--help` forms retains the Go-compatible output and status.
+The Blood build uses the built-in `cli` package to generate command help, spelling suggestions and completion scripts. Use `wp-ssh-bridge pull -h` in a terminal for the short form or `wp-ssh-bridge pull --help` for the full page. Use `--help-all` to include hidden options and provider callbacks. For help in a pipe, use `wp-ssh-bridge help pull` or `wp-ssh-bridge help domains add`.
 
 Direct transfers show the current phase and finish with elapsed time on success. Progress only appears on a terminal. The CLI checks stdout and stderr separately for color support. Set `NO_COLOR=1` or `TERM=dumb` to disable color. Help uses `COLUMNS` when available.
 
@@ -40,21 +38,17 @@ For Zsh, save the output of `wp-ssh-bridge completion zsh` as `_wp-ssh-bridge` i
 
 ## Run the checks
 
-Go is needed for the reference executable and the shared filter tests. The test script links just the Blood filter into a temporary Go test program so both implementations process the same fixtures.
+Run `scripts/check-blood.sh` on Linux. It checks generated assets, runs the compiler, linter and tests, then builds a static binary for the CLI and runtime checks. On macOS use the native build. For Homebrew, export `CPATH="$(brew --prefix libdeflate)/include"` and `LIBRARY_PATH="$(brew --prefix libdeflate)/lib"` before running the compiler directly.
 
 ```bash
-go test ./...
-go vet ./...
-go test -race ./internal/app -run '^TestFilter'
-scripts/test-blood-filter.sh -race
-(cd blood && blood check && blood lint && blood test --release)
 python3 scripts/generate-blood-assets.py --check
-go build -trimpath -ldflags '-s -w' -o dist/go-bridge ./cmd/wp-ssh-bridge
-python3 scripts/compare-cli.py dist/go-bridge dist/wp-ssh-bridge
+(cd blood && blood check --frozen && blood lint && blood test --release)
+scripts/build-blood.sh
+python3 scripts/compare-cli.py dist/wp-ssh-bridge
 python3 scripts/test-blood-runtime.py dist/wp-ssh-bridge
 ```
 
-The comparison runs both binaries at the same path in disposable projects. It checks status, stdout, stderr, file bytes, permissions, symlinks and calls to stubbed tools. The runtime checks feed compressed SQL through a stubbed SSH process and interrupt transfers to check connection cleanup. Append `--benchmark-against dist/go-bridge` to the runtime check to compare elapsed time, CPU time, memory and output size on a larger synthetic shop export.
+To compare two versions, run `python3 scripts/compare-cli.py BASELINE CANDIDATE`. It checks exit status, stdout, stderr, file bytes, permissions, symlinks and calls to stubbed tools in disposable projects. The runtime checks feed compressed SQL through a stubbed SSH process and interrupt transfers to check connection cleanup. Append `--benchmark-against BASELINE` to the runtime check to compare elapsed time, CPU time, memory and output size on a larger synthetic shop export. See [the full pull benchmark](../e2e/README.md#test-a-prebuilt-executable) for WordPress measurements.
 
 The Linux compression test checks the native writer against the staging reader with ten different input chunk orders. Choose available CPUs and run both modes under each sanitizer.
 
@@ -85,7 +79,5 @@ e2e/wpsb-e2e test ddev wp-env
 - Each 256 KiB block becomes a gzip member using libdeflate level 2. External readers must process every member, as `gzip -dc` does. Before importing a streamed export, staging validates member checksums and compares the total decoded byte count with the original filtered SQL length, including the final push interlock. This catches the loss of a whole member even if all remaining checksums pass.
 - A filtered pull asks WP-CLI for base tables and columns containing names in one call. If the client rejects the query or returns an incomplete inventory, the CLI retries with separate calls.
 - On a full pull, plugin cleanup requests local activation status without fetching update metadata. A rejected flag or unreadable response triggers the original listing. For local CSS rebuilds, one WP-CLI process reports multisite status and the registered and deferred command names. The CLI runs each detected builder separately, checks for loaded builder paths in case of conditional registration, and falls back to individual probes when discovery fails. Remote cache rebuilds are unchanged.
-- The [C bindings](os.c) provide zlib, libdeflate, POSIX file operations, core dump suppression and emergency cleanup of detached SSH connections. The Go adapter and [test callbacks](../scripts/filter-test.blood) are used solely by the filter test harness.
-- Regenerate [assets.blood](assets.blood) with `python3 scripts/generate-blood-assets.py` after changing the default plugin list, PHP media helper or local build identity. The generator accepts `--version`, `--commit` and `--date` for custom stamps. The Unicode, entity and licensed font tables are checked in. Their generators are in [scripts](../scripts/).
-
-See [measurements and verification scope](BENCHMARKS.md) for the comparison with the original checkout.
+- The [C bindings](os.c) provide zlib, libdeflate, POSIX file operations, core dump suppression and emergency cleanup of detached SSH connections.
+- Regenerate [assets.blood](assets.blood) with `python3 scripts/generate-blood-assets.py` after changing the [built-in assets](assets/). The generator accepts `--version`, `--commit` and `--date` for custom stamps. The Unicode, entity and licensed font tables are checked in. The Unicode and entity generators are in [scripts](../scripts/).

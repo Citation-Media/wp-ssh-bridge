@@ -85,12 +85,13 @@ priv fn rewrite_export(mut child: std.sys.IoChild, move spec: PseudonymizeSpec, 
     ExportResult { prefix, sql_bytes, report: f.report }
 }
 
-priv fn receive_export(s: Session, dest: u64) -> ExportResult
-    needs { std.sys.Process, NativeIO, std.sys.Random, std.tasks.Tasks } fails { HostError } {
+priv fn receive_export(s: Session, dest: u64, local: bool) -> ExportResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, NativeIO, std.sys.Random, std.tasks.Tasks } fails { HostError } {
     let spec = build_pseudonymize_spec(s.cfg) catch {
         ConfigError { message } => fail HostError { message }
     }
-    let cmd = tool_command(s.t.runtime.root, ssh_argv(s, "pull", export_script(s, spec)))
+    let argv = if local { local_export_argv(s, spec)? } else { ssh_argv(s, "pull", export_script(s, spec)) }
+    let cmd = tool_command(s.t.runtime.root, argv)
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
     let child = std.sys.spawn_io(cmd, options) catch {
@@ -124,7 +125,7 @@ priv fn receive_export(s: Session, dest: u64) -> ExportResult
     data
 }
 
-priv fn stream_export(s: Session) -> ExportResult
+priv fn stream_export(s: Session, local: bool) -> ExportResult
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
     NativeIO.no_core()
     let path = s.dump.local
@@ -136,7 +137,7 @@ priv fn stream_export(s: Session) -> ExportResult
     if dest == 0 { fail HostError { message: "could not open compressed database dump $partial" } }
     defer NativeIO.export_done()
     try {
-        let data = receive_export(s, dest) catch {
+        let data = receive_export(s, dest, local) catch {
             HostError { message } => { gzip_release(dest); fail HostError { message } }
         }
         let marker = export_marker(data.prefix, std.sys.Clock.wall())
@@ -171,7 +172,7 @@ priv fn report_export(report: Map<str, TableReport>) needs { std.sys.Env, std.sy
         if t.rule == 0 && n > 0 { uncovered.push("$name ($n)") }
         for field in t.missing { missing.push("$name.$field") }
     }
-    ui("info", "Pseudonymized while downloading: $rows rows read in ${report.len()} tables, $dropped rows left out.")
+    ui("info", "Pseudonymization report: $rows rows read in ${report.len()} tables, $dropped rows left out.")
     if !uncovered.is_empty() {
         uncovered.sort()
         ui("warning", "Personal data was replaced in tables no pseudonymization rule covers: ${std.text.join(uncovered, ", ")}. These tables may hold more that the scan cannot recognize; add them to pseudonymize_rules.")

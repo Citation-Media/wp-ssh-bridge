@@ -108,7 +108,7 @@ A pull never modifies the source site. The [pseudonymized](/docs/pseudonymizatio
   <Step title="Database export and download">
     `wp db export` on the source streams the WordPress installation's tables over SSH through the [pseudonymization](/docs/pseudonymization) filter, which writes the gzipped result locally. Other sites or applications sharing the source database are [left out](/docs/how-it-works#safety-rules). A failed run keeps nothing. With `--skip-pseudonymize`, a dump goes through the remote temp directory and is removed there after the download.
 
-    If you build the experimental Blood CLI and keep a pseudonymized dump with `--skip-import`, use `gzip -dc db.sql.gz` to read the entire export. A reader that stops after the first gzip member can show only part of the database.
+    If you keep a pseudonymized dump with `--skip-import`, use `gzip -dc db.sql.gz` to read the entire export. A reader that stops after the first gzip member can show only part of the database.
   </Step>
   <Step title="File sync">
     rsync mirrors the source WordPress root into your local root with `--delete`, minus the exclusions below. Without rsync on either side, a tar archive is streamed over SSH instead, which cannot delete stale files, and the CLI says so.

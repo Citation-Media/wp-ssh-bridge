@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compare two self-contained builds with matching version stamps, offline.
+"""Run CLI scenarios offline. Optionally compare two builds with matching version stamps.
 
-Usage: python3 scripts/compare-cli.py BASE CANDIDATE
+Usage: python3 scripts/compare-cli.py [BASE] CANDIDATE
 Real transfers and database assertions belong to e2e/wpsb-e2e.
 """
 
@@ -51,7 +51,7 @@ def cases(project):
                     "version --short=T", "version --short=FALSE"):
         yield Case(command)
     for command in ("bad-command", "'a\"b'", "migrate", "provider", "provider invalid", "domains",
-                    "domains invalid", "plugins", "plugins remove", "plugins remove a b",
+                    "domains invalid", "domains configure", "plugins", "plugins remove", "plugins remove a b",
                     "version --short=nope", "version --short=TrUe", "version ---short",
                     "pull --clone", "push --db-host x",
                     "init --skip-db", "init --skip-files", "init --skip-import",
@@ -64,11 +64,11 @@ def cases(project):
         yield Case(command, 1)
     for command in ("version", "init", "pull", "push", "clone", "provider install",
                     "provider generate", "provider info", "domains list", "domains add",
-                    "plugins remove"):
+                    "config show", "config set", "plugins list", "plugins block", "pseudonymize", "plugins remove"):
         yield Case(command + " --help", 1)
         yield Case(command + " --unknown", 1)
     for callback in ("info", "auth", "db-pull", "files-pull", "files-import", "post-pull",
-                     "db-push", "files-push", "post-push", "sanitize-config", "remove-blocked-plugins"):
+                     "db-push", "files-push", "post-push"):
         yield Case("provider " + callback, 1)
     for kind in ("provider", "hook", "all"):
         yield Case("provider generate --kind " + kind)
@@ -127,7 +127,6 @@ def cases(project):
         yield Case(f"domains add --direction {direction} --old example.test --new local.test",
                    files={".wp-ssh.yaml": MAPPINGS})
         yield Case(f"domains add --direction {direction} --old foo.test --new bar.test")
-    yield Case("domains configure --old https://x.test --new https://y.test")
     yield Case("domains add --old live.test --new new.ddev.site", files=DDEV)
     yield Case("provider install --provider custom --binary ./bin/wp-ssh-bridge", files=DDEV)
     yield Case("provider info", files=DDEV)
@@ -203,6 +202,31 @@ def cases(project):
                 args += " --db-host db --db-name demo --db-user user --db-password synthetic"
             yield Case(args, 1, env={"MOCK_TRANSFER": "preflight"})
     plugins = {".wp-ssh.yaml": "plugin_remove_file: blocked.txt\n", "public/wp-config.php": ""}
+    yield Case("config schema")
+    yield Case("config show", files={".wp-ssh.yaml": MAPPINGS + "local_admin: dev:fixture\nclone_db_password: fixture\n"})
+    yield Case("config set skip_placeholders true", files={".wp-ssh.yaml": MAPPINGS})
+    yield Case("config set --config-file other.yaml pull_destination ssh-alias")
+    yield Case("config set plugin_remove_file blocked.txt", files=DDEV)
+    yield Case("config unset plugin_remove_file", files=plugins)
+    yield Case("config unset pull_domain_replacements", files={".wp-ssh.yaml": MAPPINGS})
+    yield Case("config set pseudonymize_rules '- table: forms\n  drop: true'", files={".wp-ssh.yaml": MAPPINGS})
+    yield Case("config set push_domain_replacements '- old: a.test\n  new: b.test'")
+    yield Case("config set local_admin none")
+    yield Case("plugins block foo", 1, plugins, {"WP_SSH_PULL_PLUGIN_REMOVE_FILE": "alt.txt"})
+    for command in ("config set skip_pseudonymize maybe", "config set local_admin dev:fixture",
+                    "config set db_reset unknown", "config unset unknown", "config set pseudonymize_rules value",
+                    "plugins unblock updraftplus", "plugins block ../bad", "plugins block custom",
+                    "pseudonymize stray", "pseudonymize --apply"):
+        yield Case(command, 1)
+    yield Case("plugins block custom", files=plugins)
+    yield Case("plugins blocked", files=plugins)
+    for runtime in ({}, DDEV, WPENV):
+        config = ".ddev/wp-ssh.yaml" if runtime == DDEV else ".wp-ssh.yaml"
+        files = {**runtime, config: "plugin_remove_file: blocked.txt\n", "blocked.txt": "custom/plugin.php\nworker\n"}
+        yield Case("plugins list --json", files=files, env={"MOCK_DDEV_WP": "1"})
+
+    for command in ("plugins list", "plugins block custom", "plugins unblock custom"):
+        yield Case(command, files={**plugins, "blocked.txt": "# keep\ncustom/plugin.php # note\nother\n"})
     yield Case("plugins remove public", files={**plugins, "blocked.txt": "custom/plugin.php\n"})
     yield Case("plugins remove public", 1, {**plugins, "blocked.txt": "invalid plugin\n"})
     yield Case("plugins remove", files={**WPENV, "WordPress/wp-config.php": ""})
@@ -306,7 +330,7 @@ def difference(a, b):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("baseline", type=Path)
+    parser.add_argument("baseline", type=Path, nargs="?")
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
     failures = 0
@@ -316,22 +340,34 @@ def main():
         for name in ("ssh", "rsync", "ddev", "wp-env", "wp"):
             (root / name).write_text(STUB, encoding="utf-8")
             (root / name).chmod(0o755)
-        # os.Executable() appears in usage and generated files. Use the same
-        # absolute path twice so comparisons need no output normalization.
+        # Generated files include the absolute path of the executable.
         binary = root / "wp-ssh-bridge"
-        shutil.copy(args.baseline, binary)
-        expected = [run(binary, root / "project", case) for case in checks]
+        if args.baseline:
+            shutil.copy(args.baseline, binary)
+            expected = [run(binary, root / "project", case) for case in checks]
         shutil.copy(args.candidate, root / "candidate")
         (root / "candidate").replace(binary)
-        for i, (case, before) in enumerate(zip(checks, expected), start=1):
+        for i, case in enumerate(checks, start=1):
             after = run(binary, root / "project", case)
-            if before == after and before["exit"] == case.exit_code:
+            before = expected[i - 1] if args.baseline else {"exit": case.exit_code}
+            if case.command == "plugins list --json":
+                rows = json.loads(after["stdout"])
+                assert [(r["name"], r["status"], r["action"]) for r in rows] == [
+                    ("custom", "active-network", "unblock"), ("ordinary", "active", "block"),
+                    ("worker", "active", "")], rows
+                assert b"delete" not in after["file calls"] and b"deactivate" not in after["file calls"]
+            if case.command == "config show":
+                assert b"fixture" not in after["stdout"]
+            if case.command == "plugins blocked":
+                assert b"updraftplus" in after["stdout"].splitlines()
+            if after["exit"] == case.exit_code and (not args.baseline or before == after):
                 continue
             failures += 1
             print(f"Case {i}: {case.command!r}")
-            if before["exit"] != case.exit_code:
-                print(f"  Expected exit {case.exit_code}, baseline gave {before['exit']}")
-                print(f"  {before['stderr'][:300]!r}")
+            if after["exit"] != case.exit_code:
+                print(f"  Expected exit {case.exit_code}, got {after['exit']}: {after['stderr'][:300]!r}")
+            if not args.baseline:
+                continue
             for key in sorted(before.keys() | after.keys()):
                 if before.get(key) != after.get(key):
                     print(f"  {key}: {difference(before.get(key), after.get(key))}")

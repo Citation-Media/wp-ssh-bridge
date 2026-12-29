@@ -141,7 +141,7 @@ pub fn add_domain(mut cfg: Config, old: str, new: str, direction: str) fails { C
 
 // The project format is deliberately narrower than YAML. In particular,
 // only a leading '#' on a top-level value is a comment, and a quoted value
-// follows Go string literal escaping. Unrecognized quotes remain literal.
+// supports escaped string literals. Unrecognized quotes remain literal.
 pub fn parse_config(text: str, path: str) -> Config fails { ConfigError } {
     let cfg = default_config()
     let lines = text.lines()

@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p dist
 export BLOOD_CPU=${BLOOD_CPU:-generic}
+if [[ $(uname -s) == Darwin && -z "${BLOOD_CC:-}" ]] && command -v brew >/dev/null; then
+    prefix=$(brew --prefix libdeflate)
+    export CPATH="$prefix/include${CPATH:+:$CPATH}"
+    export LIBRARY_PATH="$prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+fi
 if [[ -z "${BLOOD_CC:-}" ]] && ! command -v clang >/dev/null; then
     for compiler in clang-21 clang-20 clang-19 clang-18; do
         if command -v "$compiler" >/dev/null; then

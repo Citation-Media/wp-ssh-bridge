@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wp-ssh-bridge project settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "provider": {
+      "type": "string",
+      "description": "DDEV provider name. Defaults to wp-ssh.",
+      "x-env": [
+        "WP_SSH_PROVIDER"
+      ],
+      "default": "wp-ssh"
+    },
+    "pull_destination": {
+      "type": "string",
+      "description": "SSH alias, [user@]host[:port] or ssh:// URL. Mutually exclusive with pull_user, pull_host and pull_port.",
+      "x-env": [
+        "WP_SSH_PULL_DESTINATION"
+      ]
+    },
+    "pull_user": {
+      "type": "string",
+      "description": "SSH user on the source host. Not allowed beside pull_destination.",
+      "x-env": [
+        "WP_SSH_PULL_USER"
+      ]
+    },
+    "pull_host": {
+      "type": "string",
+      "description": "SSH host.",
+      "x-env": [
+        "WP_SSH_PULL_HOST"
+      ]
+    },
+    "pull_port": {
+      "type": "string",
+      "description": "SSH port. Without one, the Port from ~/.ssh/config applies, otherwise 22.",
+      "x-env": [
+        "WP_SSH_PULL_PORT"
+      ]
+    },
+    "pull_remote_path": {
+      "type": "string",
+      "description": "Absolute path of the source WordPress root, containing wp-config.php.",
+      "x-env": [
+        "WP_SSH_PULL_REMOTE_PATH"
+      ]
+    },
+    "pull_remote_tmp_dir": {
+      "type": "string",
+      "description": "Temporary files on the source, such as the dump of a pull with --skip-pseudonymize. Defaults to /tmp.",
+      "x-env": [
+        "WP_SSH_PULL_REMOTE_TMP_DIR"
+      ],
+      "default": "/tmp"
+    },
+    "push_destination": {
+      "type": "string",
+      "description": "SSH alias, [user@]host[:port] or ssh:// URL. Mutually exclusive with push_user, push_host and push_port.",
+      "x-env": [
+        "WP_SSH_PUSH_DESTINATION"
+      ]
+    },
+    "push_user": {
+      "type": "string",
+      "description": "SSH user on the target host. Not allowed beside push_destination.",
+      "x-env": [
+        "WP_SSH_PUSH_USER"
+      ]
+    },
+    "push_host": {
+      "type": "string",
+      "description": "SSH host.",
+      "x-env": [
+        "WP_SSH_PUSH_HOST"
+      ]
+    },
+    "push_port": {
+      "type": "string",
+      "description": "SSH port. Without one, the Port from ~/.ssh/config applies, otherwise 22.",
+      "x-env": [
+        "WP_SSH_PUSH_PORT"
+      ]
+    },
+    "push_remote_path": {
+      "type": "string",
+      "description": "Absolute path of the target WordPress root.",
+      "x-env": [
+        "WP_SSH_PUSH_REMOTE_PATH"
+      ]
+    },
+    "push_remote_tmp_dir": {
+      "type": "string",
+      "description": "Target temp directory. Defaults to /tmp.",
+      "x-env": [
+        "WP_SSH_PUSH_REMOTE_TMP_DIR"
+      ],
+      "default": "/tmp"
+    },
+    "push_url": {
+      "type": "string",
+      "description": "Public URL of the target, used for the post-push search-replace. Without it, the CLI reads the target's current home URL before the import.",
+      "x-env": [
+        "WP_SSH_PUSH_URL"
+      ]
+    },
+    "local_wp_path": {
+      "type": "string",
+      "description": "Local WordPress root, relative to the project. Set it when WordPress lives in web, public, or similar.",
+      "x-env": [
+        "WP_SSH_LOCAL_WP_PATH",
+        "WP_SSH_PULL_LOCAL_WP_PATH"
+      ]
+    },
+    "clone_images": {
+      "type": "boolean",
+      "description": "Include wp-content/uploads during a pull. Defaults to false. When true, a push also deletes uploads on the target that are missing locally.",
+      "x-env": [
+        "WP_SSH_PULL_CLONE_IMAGES"
+      ],
+      "default": false
+    },
+    "plugin_remove_file": {
+      "type": "string",
+      "description": "Path to a project-specific plugin block list, added to the built-in defaults.",
+      "x-env": [
+        "WP_SSH_PULL_PLUGIN_REMOVE_FILE"
+      ]
+    },
+    "local_url": {
+      "type": "string",
+      "description": "Local URL for search-replace. DDEV and wp-env detect it. In standalone mode this setting also controls the default login. For clone, the target site URL; without it or a pull domain mapping, the clone keeps the source URL.",
+      "x-env": [
+        "WP_SSH_PULL_LOCAL_URL"
+      ]
+    },
+    "integration": {
+      "type": "string",
+      "description": "Pin the runtime to ddev, wp-env, or standalone. Strict: it fails rather than falling back.",
+      "x-env": [
+        "WP_SSH_INTEGRATION"
+      ],
+      "enum": [
+        "standalone",
+        "wp-env",
+        "ddev"
+      ]
+    },
+    "pull_domain_replacements": {
+      "type": "array",
+      "description": "Ordered URL replacements for pull.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ]
+      },
+      "x-cli-set": "YAML list"
+    },
+    "push_domain_replacements": {
+      "type": "array",
+      "description": "Ordered URL replacements for push.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ]
+      },
+      "x-cli-set": "YAML list"
+    },
+    "skip_search_replace": {
+      "type": "boolean",
+      "description": "Skip URL replacement after a pull or push.",
+      "x-env": [
+        "WP_SSH_PULL_SKIP_SEARCH_REPLACE",
+        "WP_SSH_PUSH_SKIP_SEARCH_REPLACE"
+      ],
+      "default": false
+    },
+    "skip_cache_rebuild": {
+      "type": "boolean",
+      "description": "Skip rebuilding Elementor, Bricks, Beaver Builder, Breakdance, Oxygen 6, Spectra, Automatic.css, and Divi CSS after a pull, clone, or push.",
+      "x-env": [
+        "WP_SSH_SKIP_CACHE_REBUILD"
+      ],
+      "default": false
+    },
+    "skip_placeholders": {
+      "type": "boolean",
+      "description": "Leave images a pull skips missing instead of creating stand-ins.",
+      "x-env": [
+        "WP_SSH_SKIP_PLACEHOLDERS"
+      ],
+      "default": false
+    },
+    "db_reset": {
+      "type": "string",
+      "description": "Which tables a pull or clone removes after the import when the imported database does not contain them: database (every such table in the database), installation (only the tables of the installation the wp-config.php described), or none (keep them and report). A pull defaults to database in DDEV and wp-env and to installation in standalone mode; a clone defaults to installation. A native ddev pull always empties the database.",
+      "x-env": [
+        "WP_SSH_DB_RESET"
+      ],
+      "enum": [
+        "database",
+        "installation",
+        "none"
+      ]
+    },
+    "clone_db_host": {
+      "type": "string",
+      "description": "Database host written into the cloned wp-config.php.",
+      "x-env": [
+        "WP_SSH_CLONE_DB_HOST"
+      ]
+    },
+    "clone_db_name": {
+      "type": "string",
+      "description": "Database name.",
+      "x-env": [
+        "WP_SSH_CLONE_DB_NAME"
+      ]
+    },
+    "clone_db_user": {
+      "type": "string",
+      "description": "Database user.",
+      "x-env": [
+        "WP_SSH_CLONE_DB_USER"
+      ]
+    },
+    "clone_db_password": {
+      "type": "string",
+      "description": "Database password. Prefer the environment variable.",
+      "x-env": [
+        "WP_SSH_CLONE_DB_PASSWORD"
+      ],
+      "writeOnly": true,
+      "x-cli-set": false
+    },
+    "clone_db_prefix": {
+      "type": "string",
+      "description": "Table prefix, when it should differ from the source. The imported tables are renamed to it.",
+      "x-env": [
+        "WP_SSH_CLONE_DB_PREFIX"
+      ]
+    },
+    "skip_pseudonymize": {
+      "type": "boolean",
+      "description": "Pull real personal data, after a person types real data at a terminal.",
+      "x-env": [
+        "WP_SSH_SKIP_PSEUDONYMIZE"
+      ],
+      "default": false
+    },
+    "pseudonymize_email_domain": {
+      "type": "string",
+      "description": "Domain of the pseudonymous addresses. Defaults to example.invalid.",
+      "x-env": [
+        "WP_SSH_PSEUDONYMIZE_EMAIL_DOMAIN"
+      ],
+      "default": "example.invalid"
+    },
+    "pseudonymize_keep_user_ids": {
+      "type": "string",
+      "description": "Comma-separated user IDs to leave untouched.",
+      "x-env": [
+        "WP_SSH_PSEUDONYMIZE_KEEP_USER_IDS"
+      ]
+    },
+    "pseudonymize_keep_fields": {
+      "type": "string",
+      "description": "Comma-separated table.column or table.meta_key that only the email scan may touch, for what the site needs as it is.",
+      "x-env": [
+        "WP_SSH_PSEUDONYMIZE_KEEP_FIELDS"
+      ]
+    },
+    "pseudonymize_keep_text": {
+      "type": "string",
+      "description": "Comma-separated values to leave alone, such as a brand or a hotline. Email addresses are not allowed.",
+      "x-env": [
+        "WP_SSH_PSEUDONYMIZE_KEEP_TEXT"
+      ],
+      "writeOnly": true,
+      "x-cli-set": false
+    },
+    "pseudonymize_rules": {
+      "type": "array",
+      "description": "Project-specific rules for additional tables. Supply columns or drop: true, using table names without the installation prefix.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]+$"
+          },
+          "columns": {
+            "type": "string"
+          },
+          "user_column": {
+            "type": "string"
+          },
+          "drop": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "columns"
+            ]
+          },
+          {
+            "required": [
+              "drop"
+            ],
+            "properties": {
+              "drop": {
+                "const": true
+              }
+            }
+          }
+        ]
+      },
+      "x-cli-set": "YAML list"
+    },
+    "allow_pseudonymized_push": {
+      "type": "boolean",
+      "description": "Let a push overwrite the target with pseudonyms.",
+      "x-env": [
+        "WP_SSH_ALLOW_PSEUDONYMIZED_PUSH"
+      ],
+      "default": false
+    },
+    "local_admin": {
+      "type": "string",
+      "description": "Administrator a pseudonymized pull creates, as login:password, or none. Defaults to admin:admin in DDEV, wp-env and standalone with a recognized development URL. Otherwise defaults to none.",
+      "x-env": [
+        "WP_SSH_LOCAL_ADMIN"
+      ],
+      "writeOnly": true,
+      "x-cli-set": "none"
+    }
+  }
+}

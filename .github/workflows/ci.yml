@@ -20,59 +20,34 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      - uses: ./.github/actions/blood
+      - run: scripts/check-blood.sh
+      - uses: actions/upload-artifact@v7
         with:
-          go-version: "1.27.x"
-          cache: true
-
-      - name: Test
-        run: go test ./...
-
-      - name: Build
-        run: go build ./cmd/wp-ssh-bridge
+          name: linux-cli
+          path: dist/wp-ssh-bridge
+          if-no-files-found: error
 
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: "1.27.x"
-          cache: true
-
-      - name: gofmt
-        run: |
-          unformatted=$(gofmt -l cmd internal)
-          if [ -n "$unformatted" ]; then
-            printf 'Not gofmt-formatted:\n%s\n' "$unformatted"
-            exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
+      - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck -x e2e/wpsb-e2e e2e/lib/*.sh e2e/host/seed e2e/host/entrypoint.sh e2e/benchmark-pull.sh scripts/build-blood.sh scripts/test-blood-filter.sh
+        run: shellcheck -x e2e/wpsb-e2e e2e/lib/*.sh e2e/host/seed e2e/host/entrypoint.sh e2e/benchmark-pull.sh scripts/*blood.sh scripts/release-archive.sh
 
   # Decides whether the end-to-end suites are worth running: only for changes
-  # to the CLI, its module, the e2e environment, or this workflow. A path
+  # to the CLI, the e2e environment, or this workflow. A path
   # filter on the workflow would skip the fast checks too.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       e2e: ${{ steps.diff.outputs.e2e }}
-      blood: ${{ steps.diff.outputs.blood }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -87,61 +62,17 @@ jobs:
         run: |
           set -eu
           run_e2e=true
-          run_blood=true
           # A manual run, a new branch, or a base that is gone runs everything.
           if [ "$EVENT" != workflow_dispatch ] && [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ]; then
             if files=$(git diff --name-only "$BASE" HEAD); then
               printf '%s\n' "$files"
-              if ! printf '%s\n' "$files" | grep -qE '^(cmd/|internal/|e2e/|go\.mod$|go\.sum$|\.github/workflows/ci\.yml$)'; then
+              if ! printf '%s\n' "$files" | grep -qE '^(blood/|scripts/|e2e/|\.github/actions/blood/|\.github/workflows/ci\.yml$)'; then
                 run_e2e=false
-                if ! grep -qE '^(blood/|scripts/)' <<< "$files"; then
-                  run_blood=false
-                fi
               fi
             fi
           fi
-          echo "blood=$run_blood" >> "$GITHUB_OUTPUT"
           echo "e2e=$run_e2e" >> "$GITHUB_OUTPUT"
           echo "Run the end-to-end suites: $run_e2e"
-
-  blood:
-    needs: changes
-    if: needs.changes.outputs.blood == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      BLOOD_CPU: generic
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.27.x"
-
-      - name: Install pinned Blood toolchain and compression libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libdeflate-dev zlib1g-dev
-          version=0.0.26
-          grep -Fq "toolchain: \"$version\"" blood/package.blood
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o blood.tar.gz
-          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz" | sha256sum --check
-          mkdir blood-tools
-          tar -xzf blood.tar.gz -C blood-tools
-          echo "$RUNNER_TEMP/blood-tools" >> "$GITHUB_PATH"
-
-      - name: Check Blood and shared fixtures
-        run: |
-          python3 scripts/generate-blood-assets.py --check
-          (cd blood && blood pkg fetch && blood check --frozen && blood lint && blood test --release)
-          scripts/test-blood-filter.sh -race
-
-      - name: Compare both executables
-        run: |
-          scripts/build-blood.sh --static
-          go build -trimpath -o dist/go-bridge ./cmd/wp-ssh-bridge
-          python3 scripts/compare-cli.py dist/go-bridge dist/wp-ssh-bridge
-          python3 scripts/test-blood-runtime.py dist/wp-ssh-bridge
 
   # One job per suite, in parallel with each other. See e2e/README.md.
   e2e:
@@ -158,11 +89,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      - uses: actions/download-artifact@v8
         with:
-          go-version: "1.27.x"
-          cache: true
+          name: linux-cli
+          path: dist
+      - run: |
+          chmod +x dist/wp-ssh-bridge
+          echo "WPSB_E2E_BINARY=$PWD/dist/wp-ssh-bridge" >> "$GITHUB_ENV"
 
       - name: Set up DDEV
         if: matrix.suite == 'ddev'

@@ -1,0 +1,66 @@
+# One plugin slug or plugin basename per line.
+# Listed plugins are excluded from upstream pulls and deactivated locally.
+# Mounted or symlinked package directories are never deleted.
+
+# Backup, migration, and restore plugins.
+wpvivid-backuprestore
+updraftplus
+updraftplus-premium
+duplicator
+duplicator-pro
+all-in-one-wp-migration
+all-in-one-wp-migration-unlimited-extension
+backwpup
+backupwordpress
+backup-backup
+blogvault-real-time-backup
+boldgrid-backup
+migrate-guru
+wp-db-backup
+wp-migrate-db
+wp-staging
+xcloner-backup-and-restore
+
+# SMTP and mail delivery plugins.
+wp-mail-smtp
+post-smtp
+easy-wp-smtp
+fluent-smtp
+smtp-mailer
+wp-smtp
+gmail-smtp
+mailgun
+mailjet-for-wordpress
+postmark-approved-wordpress-plugin
+sendinblue
+sendgrid-email-delivery-simplified
+mailersend-official-smtp-integration
+smtp2go
+wp-offload-ses-lite
+
+# Security and site monitoring plugins.
+patchstack
+
+# Remote management plugins. They report the site to an external dashboard and
+# accept instructions from it, so a development copy shows up as a managed
+# production site and can be updated or backed up from there by mistake.
+worker
+mainwp-child
+iwp-client
+wp-health
+
+# Image optimization plugins. These hand uploads to a third-party service with
+# production credentials, which on a development copy spends the account's quota
+# on images nobody will see. Only the widely used ones are listed.
+wp-smushit
+imagify
+ewww-image-optimizer
+shortpixel-image-optimiser
+optimole-wp
+tiny-compress-images
+robin-image-optimizer
+resmushit-image-optimizer
+
+# CDN and edge cache plugins. They hold an API token for the production zone,
+# so a development copy can purge or reconfigure the live site's cache.
+cloudflare

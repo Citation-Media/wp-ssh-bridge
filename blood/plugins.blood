@@ -6,7 +6,7 @@ priv fn plugin_slugs(mut slugs: Set<str>, contents: [u8], source: str) fails { H
     let start: u64 = 0
     while start < contents.len() {
         let end = std.bytes.find_byte(contents, start, contents.len(), '\n')
-        if end - start >= 65536 { fail HostError { message: "bufio.Scanner: token too long" } }
+        if end - start >= 65536 { fail HostError { message: "plugin list line in $source exceeds 65535 bytes" } }
         // A legacy blocklist may have comments in another encoding. Only
         // the text before the comment can contribute a WordPress slug.
         let cutoff = std.bytes.find_byte(contents, start, end, '#')
@@ -24,10 +24,15 @@ priv fn plugin_slugs(mut slugs: Set<str>, contents: [u8], source: str) fails { H
         if invalid {
             fail HostError { message: "invalid plugin entry ${quoted(name)} in $source; use a plugin slug or basename" }
         }
-        let slug = name[0..(name.find("/") ?? name.len())].clone()
-        if slug.ends_with(".php") { slug = slug[0..slug.len()-4].clone() }
+        let slug = plugin_slug(name)
         if !slug.is_empty() { slugs.insert(slug) }
     }
+}
+
+priv fn plugin_slug(name: str) -> str {
+    let slug = name[0..(name.find("/") ?? name.len())].clone()
+    if slug.ends_with(".php") { slug = slug[0..slug.len()-4].clone() }
+    slug
 }
 
 priv fn plugin_commands(targets: Vec<str>, statuses: Map<str, str>) -> Vec<Vec<str>> {
@@ -55,14 +60,18 @@ priv fn read_custom_plugins(mut slugs: Set<str>, path: str) needs { std.sys.Fs }
     plugin_slugs(mut slugs, bytes, path)?
 }
 
+// Listing, editing and cleanup must all resolve the same project list.
+priv fn plugin_file(root: str, cfg: Config) -> str {
+    let custom = value(cfg, "plugin_remove_file")
+    if custom.is_empty() || std.path.is_abs(custom) { return custom.clone() }
+    std.path.normalize(std.path.join(root, custom))
+}
+
 priv fn cleanup_plugins(root: str, cfg: Config) -> str needs { Platform, std.sys.Fs } fails { HostError } {
     let slugs: Set<str> = Set.new()
     plugin_slugs(mut slugs, property("plugin-list")?, "embedded default plugin list")?
-    let custom = value(cfg, "plugin_remove_file")
-    if !custom.is_empty() {
-        let path = if std.path.is_abs(custom) { custom.clone() } else { std.path.normalize(std.path.join(root, custom)) }
-        read_custom_plugins(mut slugs, path)?
-    }
+    let path = plugin_file(root, cfg)
+    if !path.is_empty() { read_custom_plugins(mut slugs, path)? }
     step("list-plugins")?
     let raw = property("plugins")?
     let statuses = std.json.decode<Map<str, str>>(raw) catch {
@@ -126,4 +135,89 @@ test "plugin comments can use a legacy encoding while slugs remain strict" {
     let bytes: Vec<u8> = ['a', '#', 255, '\n', 'b', '\r', '\n']
     plugin_slugs(mut blocked, bytes, "list")?
     assert blocked.len() == 2 && blocked.contains("a") && blocked.contains("b")
+}
+
+@derive(std.Json)
+priv struct InstalledPlugin {
+    name: str
+    status: str
+    blocked: bool
+    source: str
+    action: str
+}
+
+// Activation and pull policy are independent. Built-in blocks cannot be
+// lifted, including when a project file repeats the same slug.
+priv fn plugin_rows(statuses: Map<str, str>, defaults: Set<str>, project: Set<str>) -> Vec<InstalledPlugin> {
+    let names = statuses.keys()
+    names.sort()
+    let rows: Vec<InstalledPlugin> = []
+    for name in names {
+        let builtin = defaults.contains(name)
+        let custom = project.contains(name)
+        rows.push(InstalledPlugin {
+            name: name.clone()
+            status: statuses.get(name) ?? "unknown"
+            blocked: builtin || custom
+            source: if builtin { "builtin" } else if custom { "project" } else { "" }
+            action: if builtin { "" } else if custom { "unblock" } else { "block" }
+        })
+    }
+    rows
+}
+
+priv fn installed_plugins(root: str, cfg: Config, raw: str, json: bool) -> str needs { std.sys.Fs } fails { HostError } {
+    let statuses = std.json.decode<Map<str, str>>(raw) catch {
+        std.json.Bad { .. } => fail HostError { message: "invalid plugin inventory" }
+    }
+    let defaults: Set<str> = Set.new()
+    let project: Set<str> = Set.new()
+    plugin_slugs(mut defaults, plugin_list(), "embedded default plugin list")?
+    let path = plugin_file(root, cfg)
+    if !path.is_empty() { read_custom_plugins(mut project, path)? }
+    let rows = plugin_rows(statuses, defaults, project)
+    if json {
+        let text = std.json.encode(rows)
+        return "$text\n"
+    }
+    if rows.is_empty() { return "No local WordPress plugins found\n" }
+    let width: u64 = 6
+    for row in rows { width = std.num.max(width, row.name.len()) }
+    let out = ""
+    for i in 0..=rows.len() {
+        let fields: Vec<str> = ["PLUGIN", "STATUS", "BLOCK", "ACTION"]
+        if i > 0 {
+            let row = rows[i-1]
+            fields = [row.name.clone(), row.status.clone(), if row.blocked { row.source.clone() } else { "none" },
+                if row.action.is_empty() { "-" } else { row.action.clone() }]
+        }
+        let widths = [width, 14, 7]
+        for j in 0..3 {
+            let field = std.text.escape_term_hazards(fields[j])
+            out.push(field)
+            for _ in field.len()..std.num.max(field.len(), widths[j]) { out.push(" ") }
+            out.push("  ")
+        }
+        out.push(fields[3])
+        out.push("\n")
+    }
+    out
+}
+
+test "installed plugin policy includes allowed plugins and protects built-in blocks" {
+    let statuses: Map<str, str> = Map.new()
+    let defaults: Set<str> = Set.new()
+    let project: Set<str> = Set.new()
+    defaults.insert("fixed")
+    project.insert("fixed")
+    project.insert("absent")
+    project.insert("custom")
+    statuses.insert("fixed", "inactive")
+    statuses.insert("custom", "active-network")
+    statuses.insert("allowed", "active")
+    let rows = plugin_rows(statuses, defaults, project)
+    assert rows.len() == 3
+    assert rows[0].name == "allowed" && !rows[0].blocked && rows[0].action == "block"
+    assert rows[1].source == "project" && rows[1].action == "unblock" && rows[1].status == "active-network"
+    assert rows[2].source == "builtin" && rows[2].action.is_empty()
 }

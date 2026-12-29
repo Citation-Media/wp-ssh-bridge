@@ -8,7 +8,7 @@ sidebar:
 
 A pull replaces personal data while the database downloads, before anything is written to disk. Users, comments, and the customers and orders of WooCommerce and Easy Digital Downloads arrive as pseudonyms, while the site itself keeps working: order totals, statuses, products, and content stay as they are.
 
-It is on by default for every `pull`, in DDEV, wp-env, and standalone mode. It only applies to a pull: a `clone` keeps real data and every file, because it may become the live site, and a `push` sends what you have locally.
+It is on by default for every `pull`, in DDEV, wp-env, and standalone mode. For an existing development copy, run [`wp-ssh-bridge pseudonymize`](/docs/commands/pseudonymize) to preview the same filter locally. A `clone` keeps real data and every file, because it may become the live site, and a `push` sends what you have locally.
 
 ## How it works
 
@@ -209,10 +209,10 @@ pseudonymize_rules:
 Pushing such a database would replace the target's real users, customers, and orders with pseudonyms, so a push stops first:
 
 ```text
-Error: the local database holds pseudonyms from a pull on 2026-11-04T10:00:00Z, and pushing it would replace the target's real users, customers, and orders; …
+Error: the local database holds pseudonyms created on 2026-11-04T10:00:00Z, and pushing it would replace the target's real users, customers, and orders; …
 ```
 
-The pull leaves a `wp_ssh_bridge_pseudonymized` option in the local database for this check, so a push of a database without pseudonyms runs as before. A file push also keeps what a pull left out, such as `.env`, dumps, and protected downloads, instead of deleting them from the target as missing. Use `--skip-db` to push files only. Pass `--allow-pseudonymized-push` only when the target's data may be overwritten, such as a staging site.
+Both a pseudonymizing pull and an in-place rewrite leave a `wp_ssh_bridge_pseudonymized` option in the local database for this check, so a push of a database without pseudonyms runs as before. A file push also keeps what a pull left out, such as `.env`, dumps, and protected downloads, instead of deleting them from the target as missing. Use `--skip-db` to push files only. Pass `--allow-pseudonymized-push` only when the target's data may be overwritten, such as a staging site.
 
 ## Verify
 

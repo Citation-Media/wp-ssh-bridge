@@ -1,0 +1,39 @@
+---
+title: Pseudonymize
+description: Preview and replace personal data in an existing WordPress development database without a pull or an SSH connection.
+sidebar:
+  icon: user-x
+---
+
+Use `pseudonymize` after importing a backup or setting up a development copy by another route. The command uses the installed WordPress site's database and the [same rules as a pull](/docs/pseudonymization). It needs working WP-CLI access to that site. It runs in standalone, DDEV and wp-env projects without SSH credentials or an `init` step.
+
+:::warning[Use a disposable copy]
+Check the database host and name in `wp-config.php`. Even a local checkout can connect to production. Restored copies often share the original site's URL, so matching the URL alone cannot establish that the database is safe to overwrite. Back up the database separately and stop background writers before applying. An interrupted import can leave a partially rewritten database. Restore your backup in that case.
+:::
+
+## Preview first
+
+From the project root, run
+
+```bash
+wp-ssh-bridge pseudonymize
+```
+
+The preview reads the stored `siteurl` and table prefix, streams the export through the filter and checks the resulting tables against the installed site. It reports row counts and warnings about unmapped tables or missing columns. It skips the import, maintenance mode and administrator creation. Review [project rules](/docs/pseudonymization#project-rules) and any exceptions before proceeding.
+
+Use `--local-wp-path public` if WordPress is in a subdirectory. You can also select `--project-root`, `--config-file` or `--integration`.
+
+## Apply to the verified copy
+
+Pass the exact `siteurl` shown by the preview, including its scheme, port and path. For example, on a private development site with the URL below, run
+
+```bash
+wp-ssh-bridge pseudonymize --apply https://shop.test
+```
+
+The command checks the URL before starting and checks it again with the prefix and table list before import. It uses maintenance mode during the rewrite, flushes the object cache and verifies the marker that [blocks a database push](/docs/pseudonymization#pushing-a-pseudonymized-copy). A marked installation refuses a second pass. To test changed rules, start again with a fresh copy.
+
+- The export only covers installation tables, including multisite blogs. Unrelated installations, files, uploads, plugins and URLs stay in place. `db_reset` and `skip_pseudonymize` do not control this command.
+- Only filtered SQL is staged. Allow space for both compressed and unpacked copies. The command removes its temporary files and leaves pending pulls alone. Existing backups, logs, caches outside WordPress and media can still contain personal data.
+- The [local login rules](/docs/pseudonymization#log-in-after-a-pull) apply. Standalone checks the stored `siteurl` for a development hostname. Use `--local-admin none` to disable account creation or supply `WP_SSH_LOCAL_ADMIN` privately. Keep any site with the default login inaccessible to others.
+- Verify representative records, login access and the [remaining data](/docs/pseudonymization#verify). A successful run cannot guarantee that every custom plugin field was recognized.

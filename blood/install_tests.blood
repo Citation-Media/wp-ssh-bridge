@@ -73,7 +73,7 @@ test "DDEV installation rejects unsafe provider names and malformed hostnames" {
     }
 }
 
-test "missing additional_hostnames block appends once in the Go format" {
+test "missing additional_hostnames block appends once in the expected format" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let cfg = default_config()
         write_project_file("/site/.ddev/config.yaml", "type: wordpress\n")?

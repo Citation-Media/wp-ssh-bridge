@@ -132,6 +132,87 @@ def check_stream(root, command, env, name, payload, valid, *, expected=None, set
     assert b"somebody@example.test" not in data and b"original_password" not in data, name
 
 
+LOCAL_STUB = r'''#!/bin/sh
+case "${0##*/}:$*" in
+    "ddev:describe -j") echo '{"raw":{"type":"wordpress","primary_url":"https://demo.ddev.site"}}'; exit ;;
+    "wp-env:status --json") printf '{"runtime":"docker","status":"running","installPath":"%s"}\n' "$HOME"; exit ;;
+    ssh:*) echo ssh >> actions; exit 1 ;;
+esac
+case " $* " in
+    *" core is-installed "*) exit 0 ;;
+    *" config get table_prefix "*) echo wp_ ;;
+    *" db query "*siteurl*)
+        if [ "$SCENARIO" = changed ] && [ -f exported ]; then echo 'wrong'; exit; fi
+        printf 'https://local.test\t0\n' ;;
+    *" db query "*"SHOW FULL TABLES"*)
+        printf '%s\tBASE TABLE\n' wp_users wp_options wp_other_users wp_other_options foreign
+        if [ "$SCENARIO" = extra ] && [ -f exported ]; then echo wp_extra; fi ;;
+    *" db query "*wp_ssh_bridge_pseudonymized*) echo '2026-01-02T03:04:05Z' ;;
+    *" db query "*) exit 1 ;;
+    *" db export "*)
+        case " $* " in *" --tables=wp_users,wp_options "*) ;; *) exit 1 ;; esac
+        touch exported
+        cat "$HOME/input"
+        if [ "$SCENARIO" = export ]; then echo 'private fixture' >&2; exit 7; fi ;;
+    *" maintenance-mode is-active "*) [ "$SCENARIO" = active ] ;;
+    *" maintenance-mode activate "*) echo activate >> actions ;;
+    *" maintenance-mode deactivate "*) echo deactivate >> actions ;;
+    *" db import "*)
+        echo import >> actions
+        for path in "$@"; do :; done
+        case "$path" in
+            /var/www/html/*) path="$TREE/${path#/var/www/html/}" ;;
+            *) [ "$MODE" = standalone ] || exit 1 ;;
+        esac
+        grep -q wp_ssh_bridge_pseudonymized "$path" || exit 1
+        grep -q user-1@example.invalid "$path" || exit 1
+        if [ "$SCENARIO" = import ]; then echo 'private fixture' >&2; exit 8; fi ;;
+    *" cache flush "*) echo flush >> actions ;;
+    *) exit 1 ;;
+esac
+'''
+
+
+def check_local_rewrite(binary):
+    # Exercise the actual filter and container paths with a synthetic export.
+    for mode in ("ddev", "wp-env", "standalone"):
+        with tempfile.TemporaryDirectory(prefix="wpsb local '") as tmp:
+            root = Path(tmp).resolve()
+            tree = root
+            if mode == "ddev":
+                (root / ".ddev").mkdir()
+                (root / ".ddev/config.yaml").write_text("type: wordpress\ndocroot: public\n")
+            elif mode == "wp-env":
+                (root / ".wp-env.json").write_text("{}")
+                tree = root / "WordPress"
+                tree.mkdir()
+            for name in ("ssh", "ddev", "wp-env", "wp"):
+                (root / name).write_text(LOCAL_STUB)
+                (root / name).chmod(0o755)
+            (root / "input").write_bytes(SQL)
+            env = dict(PATH=f"{root}:{os.defpath}", HOME=str(root), TREE=str(tree), MODE=mode,
+                       WP_SSH_SKIP_PSEUDONYMIZE="true", WP_SSH_LOCAL_ADMIN="none", LC_ALL="C")
+            for scenario, expected in (
+                ("preview", []), ("changed", ["activate", "deactivate"]),
+                ("extra", ["activate", "deactivate"]), ("export", ["activate", "deactivate"]),
+                ("import", ["activate", "import", "deactivate"]),
+                ("active", ["import", "flush"]), ("apply", ["activate", "import", "flush", "deactivate"])
+            ):
+                (root / "exported").unlink(missing_ok=True)
+                actions = root / "actions"
+                actions.write_text("")
+                cmd = [binary, "pseudonymize", "--integration", mode]
+                if scenario != "preview":
+                    cmd.extend(["--apply", "https://local.test"])
+                proc = subprocess.run(cmd, cwd=root, env=dict(env, SCENARIO=scenario),
+                                      capture_output=True, timeout=15)
+                output = proc.stdout + proc.stderr
+                assert (proc.returncode == 0) == (scenario in ("preview", "active", "apply")), (mode, scenario, output)
+                assert actions.read_text().split() == expected, (mode, scenario, output)
+                assert b"private fixture" not in output and b"somebody@example.test" not in output
+                assert not list(root.rglob("pseudonymize-*"))
+
+
 def check_inventory(root, command, env):
     # Exercise the generated shell fragment against clients that accept,
     # reject or silently truncate a query containing multiple statements.
@@ -397,6 +478,7 @@ def main():
         parser.error("--plugin needs --benchmark-against")
     if args.previous and not args.benchmark_against:
         parser.error("--previous needs --benchmark-against")
+    check_local_rewrite(args.binary.resolve())
     command = [args.binary.resolve(), "provider", "db-pull"]
     with tempfile.TemporaryDirectory(prefix="wpsb-runtime-") as tmp:
         root = Path(tmp)
@@ -420,7 +502,7 @@ def main():
         check_large_export(root, command, env)
         check_pull_probes(root, command[0], env)
         check_terminal(root, command[0], env)
-    print("All export stream, SSH cleanup, pull probe and terminal checks passed")
+    print("All local rewrite, export stream, SSH cleanup, pull probe and terminal checks passed")
 
 
 if __name__ == "__main__":

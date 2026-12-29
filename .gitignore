@@ -1,12 +1,10 @@
 .DS_Store
 .ddev/
 .tmp-test/
-vendor/
 node_modules/
 *.log
 /wp-ssh-bridge
 /dist/
-/coverage.out
 
 # Documentation site (packages/documentation)
 .blume/

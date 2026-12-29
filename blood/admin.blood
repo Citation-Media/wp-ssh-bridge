@@ -26,7 +26,7 @@ priv fn check_push(cfg: Config) needs { Platform } fails { HostError } {
         HostError { message } => fail HostError { message: "could not check whether the local database holds pseudonyms, so the push stops: $message; pass --allow-pseudonymized-push when the target's data may be overwritten" }
     }
     if marked_copy(marker) {
-        fail HostError { message: "the local database holds pseudonyms from a pull on $marker, and pushing it would replace the target's real users, customers, and orders; use --skip-db to push files only, or --allow-pseudonymized-push when the target's data may be overwritten" }
+        fail HostError { message: "the local database holds pseudonyms created on $marker, and pushing it would replace the target's real users, customers, and orders; use --skip-db to push files only, or --allow-pseudonymized-push when the target's data may be overwritten" }
     }
 }
 

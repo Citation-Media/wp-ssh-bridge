@@ -20,7 +20,7 @@ priv fn transfer(c: Call, rt: Runtime, start: str) -> Transfer {
     Transfer {
         runtime: rt.clone()
         root: if explicit { start.clone() } else { rt.root.clone() }
-        wordpress: if c.command is "plugins remove" | "provider remove-blocked-plugins" { c.root.clone() } else { "" }
+        wordpress: if c.command == "plugins remove" { c.root.clone() } else { "" }
         clone: c.command == "clone"
         files
         database
@@ -51,6 +51,9 @@ priv fn project(c: Call) needs { NativeIO, std.sys.Random, std.sys.Clock, std.ta
     check_runtime(c.command, rt)?
     if c.command == "plugins remove" && explicit.is_empty() && rt.mode == "standalone" && !(std.sys.Fs.exists(rt.path) ?? false) {
         fail CliError { message: "no DDEV, wp-env, or configured standalone project found; run from the project root or pass --project-root" }
+    }
+    if c.command.starts_with("config ") || (c.command is "plugins blocked" | "plugins block" | "plugins unblock") {
+        return project_settings(c, rt)?
     }
     let cfg = read_config(rt.path)?
     apply_project_env(mut cfg, c.command)
@@ -85,6 +88,16 @@ priv fn execute_project(c: Call, t: Transfer, rt: Runtime, cfg: Config, defaults
     needs { Platform, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } fails { HostError, CliError, ConfigError } {
     let ddev = rt.mode == "ddev"
     match c.command {
+        "pseudonymize" => {
+            validate_privacy(cfg)?
+            let site = lock.with { mut s => rewrite_local(mut s, flag(c, "apply"))? }
+            if !site.is_empty() {
+                let current = cfg.clone()
+                current.values.insert("local_url", site)
+                local_admin(rt.mode, current)?
+                send("success", "Installed database pseudonymized")?
+            }
+        }
         "init" => {
             validate_reset(cfg)?
             validate_privacy(cfg)?
@@ -127,6 +140,16 @@ priv fn execute_project(c: Call, t: Transfer, rt: Runtime, cfg: Config, defaults
         "provider install" => {
             install(rt, cfg, c)?
             send("success", "Provider files installed")?
+        }
+        "plugins list" => {
+            let raw = lock.with { mut s =>
+                s.local.plugin_path = plugin_path(s)?
+                list_local_plugins(s, true)?
+            }
+            let output = installed_plugins(rt.root, cfg, raw, enabled(c, "json"))?
+            std.sys.Stdio.write_out(output) catch {
+                std.sys.IoError { .. } => fail HostError { message: "cannot write plugin inventory" }
+            }
         }
         "plugins remove" => plugins(t.root, cfg)?
         _ => provider_step(c.command, t, cfg, lock)?

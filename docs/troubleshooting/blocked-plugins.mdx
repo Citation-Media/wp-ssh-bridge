@@ -94,7 +94,33 @@ cloudflare
 
 This is the official Cloudflare plugin. Third-party Cloudflare cache plugins are not on the list; add the one your project uses to your own list below.
 
+## Check installed plugins
+
+Run `wp-ssh-bridge plugins list` in the local project. The WordPress status and the block for the next pull are independent. Listing plugins makes no changes.
+
+```text title="Example output"
+PLUGIN                 STATUS          BLOCK    ACTION
+cloudflare             active          builtin  -
+contact-form-7         active          none     block
+some-monitoring-agent  inactive        project  unblock
+```
+
+The last column shows which command you can run for that slug. A dash means the built-in block is fixed. For scripts, `wp-ssh-bridge plugins list --json` returns an array with `name`, `status`, `blocked`, `source` and `action`. An empty action means the block is fixed.
+
+Use `wp-ssh-bridge plugins blocked` to see the complete block list, including plugins that are missing locally. This works even before WordPress is installed.
+
 ## Adding your own
+
+To add a project block, first set a file path if your project does not already have one.
+
+```bash
+wp-ssh-bridge config set plugin_remove_file .wp-ssh-plugins.txt
+wp-ssh-bridge plugins block some-monitoring-agent
+wp-ssh-bridge plugins blocked
+wp-ssh-bridge plugins unblock some-monitoring-agent
+```
+
+`block` and `unblock` edit the project list only. The next pull or an explicit `plugins remove` performs cleanup. Removing a block does not reinstall a previously deleted plugin. Built-in blocks stay active. If an environment variable selects a different file, clear it before editing.
 
 A project can extend the list, never shorten it. Point `plugin_remove_file` at a plain text file with one slug per line; everything after `#` is a comment. Your entries are added to the built-in ones.
 

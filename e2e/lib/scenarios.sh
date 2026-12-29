@@ -10,7 +10,7 @@
 
 source "$E2E_DIR/lib/projects.sh"
 
-SUITE_CONTAINERS="pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone standalone-staging local-admin local-admin-multisite"
+SUITE_CONTAINERS="plugins pull pull-placeholders pull-placeholders-scp pull-placeholders-multisite pull-db-reset-none pull-legacy page-builders push-new-host push-prefix-mismatch push-keeps-maintenance push-after-skip-import push-keeps-pull-omissions push-keeps-uploads push-refuses-pseudonyms clone-existing-site clone-db-prefix clone-foreign-table pseudonymize-local pseudonymize-shop pseudonymize-shop-legacy-orders pseudonymize-hardened-host pseudonymize-keep-users pseudonymize-project-rules pseudonymize-multisite pseudonymize-fails-closed pseudonymize-skip pseudonymize-clone standalone-staging local-admin local-admin-multisite"
 SUITE_DDEV="ddev-pull ddev-native-pull"
 SUITE_WPENV="wp-env-pull"
 SCENARIOS="$SUITE_CONTAINERS $SUITE_DDEV $SUITE_WPENV"
@@ -20,6 +20,7 @@ BLOCKED_SAMPLE=$(grep -v -e '^#' -e '^$' "$E2E_DIR/host/fixtures/blocked-plugins
 
 describe_scenario() {
     case "$1" in
+        plugins) echo "list installed plugins and edit project blocks without changing activation" ;;
         pull) echo "standalone pull: prefix alignment, installation-only export, table cleanup, URLs, blocked plugins, uploads" ;;
         pull-placeholders) echo "images left out get stand-ins, the logo and icons arrive, a push sends neither links nor deletions" ;;
         pull-placeholders-scp) echo "the same without rsync, up to the pull that brings the real images" ;;
@@ -35,6 +36,7 @@ describe_scenario() {
         clone-existing-site) echo "clone on the target replaces the previous installation, keeps neighbours" ;;
         clone-db-prefix) echo "clone --db-prefix renames tables, user_roles, and user meta keys" ;;
         clone-foreign-table) echo "clone stops before the import when it would overwrite a foreign table" ;;
+        pseudonymize-local) echo "preview and rewrite an installed shop, protecting other tables and pending pulls" ;;
         pseudonymize-shop) echo "real WooCommerce (HPOS and sync) and EDD: no personal data arrives, the shop still works" ;;
         pseudonymize-shop-legacy-orders) echo "WooCommerce orders in posts and postmeta: no personal data arrives" ;;
         pseudonymize-hardened-host) echo "the export streams from a host with exec() disabled and legacy MariaDB names" ;;
@@ -218,6 +220,35 @@ expect_blocked_plugins_cleaned() { # site path-machine wordpress-root
 }
 
 # --- scenarios ------------------------------------------------------------------
+
+scenario_plugins() {
+    seed workstation
+    in_machine workstation wpsb-seed plugin-stub /work/public cloudflare
+    in_machine workstation wpsb-seed plugin-stub /work/public custom-mail
+    site_wp workstation plugin activate custom-mail >/dev/null
+    local status=0
+    cli workstation /work config set plugin_remove_file blocks.txt || status=$?
+    cli workstation /work plugins block custom-mail || status=$?
+    cli workstation /work plugins list --json || status=$?
+    expect_ok "configured project blocks and listed installed plugins" "$status"
+    expect_output '"name":"cloudflare","status":"inactive","blocked":true,"source":"builtin","action":""'
+    expect_output '"name":"custom-mail","status":"active","blocked":true,"source":"project","action":"unblock"'
+    expect_no_output "updraftplus"
+    status=0
+    cli workstation /work plugins unblock custom-mail || status=$?
+    cli workstation /work plugins list --json || status=$?
+    expect_ok "unblock only edits the project list" "$status"
+    expect_output '"name":"custom-mail","status":"active","blocked":false,"source":"","action":"block"'
+    cli workstation /work plugins blocked || status=$?
+    expect_output "updraftplus"
+    expect_no_output "custom-mail"
+    cli workstation /work plugins list || status=$?
+    expect_ok "both list commands work" "$status"
+    expect_output "custom-mail"
+    expect_output "cloudflare"
+    expect_output "builtin"
+    expect_output "block"
+}
 
 scenario_pull() {
     seed source workstation
@@ -828,6 +859,41 @@ scenario_pseudonymize_fails_closed() {
     expect_eq "no transfer files left on the source" \
         "$(in_machine source sh -c 'ls /tmp | grep -c "^ddev-" || true')" 0
     sql source "RENAME TABLE abc_members TO abc_users"
+}
+
+scenario_pseudonymize_local() {
+    seed source-shop workstation target-config
+    local status=0 url=https://workstation.wpsb.test
+    pull_workstation_real --skip-files || status=$?
+    expect_ok "real shop installed locally" "$status"
+    sql workstation "CREATE TABLE unrelated (id INT); INSERT INTO unrelated VALUES (42)"
+    in_machine workstation sh -c 'mkdir -p /work/.wp-ssh/.downloads; echo pending > /work/.wp-ssh/.downloads/db.sql.gz'
+    status=0
+    cli workstation /work pseudonymize || status=$?
+    expect_ok "preview completes" "$status"
+    expect_output "Preview only"
+    expect_eq "preview writes no marker" "$(option workstation abc_ wp_ssh_bridge_pseudonymized)" ""
+    status=0
+    cli workstation /work pseudonymize --apply https://wrong.test || status=$?
+    expect_fail "wrong siteurl rejected" "$status"
+    expect_eq "real email still present" "$(sql workstation "SELECT user_email FROM abc_users WHERE ID = 1")" admin@example.test
+    status=0
+    cli workstation /work pseudonymize --apply "$url" || status=$?
+    expect_ok "in-place pseudonymization succeeds" "$status"
+    expect_eq "unrelated table survives" "$(sql workstation "SELECT id FROM unrelated")" 42
+    expect_eq "pending pull survives" "$(in_machine workstation cat /work/.wp-ssh/.downloads/db.sql.gz)" pending
+    expect_eq "siteurl stays unchanged" "$(option workstation abc_ siteurl)" "$url"
+    expect_eq "push guard set" "$(option workstation abc_ wp_ssh_bridge_pseudonymized | cut -c1-2)" 20
+    expect_eq "development login works" "$(login_status workstation admin admin)" 0
+    expect_no_leaks workstation
+    status=0
+    cli workstation /work pseudonymize --apply "$url" || status=$?
+    expect_fail "repeat run refused" "$status"
+    expect_output "already marked"
+    status=0
+    cli workstation /work push --silent --skip-files || status=$?
+    expect_fail "push of rewritten database refused" "$status"
+    expect_output "the local database holds pseudonyms"
 }
 
 scenario_pseudonymize_skip() {

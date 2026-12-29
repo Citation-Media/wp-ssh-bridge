@@ -150,7 +150,7 @@ priv fn stream_pull(mut s: Session)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
     let (title, done) = db_progress("stream")
     try {
-        let result = stream_export(s)?
+        let result = stream_export(s, false)?
         s.dump.sql_bytes = result.sql_bytes
         ui("success", done)
         report_export(result.report)

@@ -15,7 +15,7 @@ npx wp-ssh-bridge pull --silent
 
 The binary is downloaded from the GitHub release matching this package's version and verified against its published SHA-256 checksum. It is fetched during `postinstall`, or on first use when install scripts were skipped.
 
-macOS and Linux on x64 and arm64 are supported. The tool drives `ssh`, `rsync`, and WP-CLI, which is why Windows is not.
+macOS 14.4 or newer and Linux on x64 and arm64 are supported. The tool drives `ssh`, `rsync`, and WP-CLI, which is why Windows is not.
 
 | Variable | Effect |
 | --- | --- |

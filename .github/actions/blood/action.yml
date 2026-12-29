@@ -1,0 +1,15 @@
+name: Set up Blood
+description: Install the pinned compiler and fetch locked packages
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Linux ]; then
+          sudo apt-get update
+          sudo apt-get install -y clang libdeflate-dev zlib1g-dev
+        fi
+        scripts/install-blood.sh "$RUNNER_TEMP/blood-tools"
+        echo "$RUNNER_TEMP/blood-tools" >> "$GITHUB_PATH"
+    - shell: bash
+      run: cd blood && blood pkg fetch

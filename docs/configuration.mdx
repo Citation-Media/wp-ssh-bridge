@@ -13,7 +13,7 @@ Configuration comes from three layers. Each one overrides the last, so you keep 
     `.ddev/wp-ssh.yaml` in DDEV projects, `.wp-ssh.yaml` in wp-env and standalone projects. Safe to commit, because generated files avoid machine-specific absolute paths.
   </Step>
   <Step title="Environment variables">
-    Every key except the domain mapping lists has a `WP_SSH_*` environment variable. The right place for CI, per-developer values, and passwords. [Secrets managers](/docs/secrets-managers) shows how 1Password, Bitwarden, and Proton Pass inject them for one run.
+    Every key except the domain mapping lists and `pseudonymize_rules` has a `WP_SSH_*` environment variable. The right place for CI, per-developer values, and passwords. [Secrets managers](/docs/secrets-managers) shows how 1Password, Bitwarden, and Proton Pass inject them for one run.
   </Step>
   <Step title="CLI flags">
     Overrides for one run, on top of the file and the environment.
@@ -33,9 +33,34 @@ wp-ssh-bridge pull --silent --config-file .wp-ssh.production.yaml
 - An interactive `pull`, `push`, or `clone` in a standalone project, and an interactive `pull` in a wp-env project, saves the values you confirmed at its prompts, so the next run does not ask again. The prompts are pre-filled from the file, the environment, and the flags, so whatever you confirm there is written, whichever layer it came from.
 - A `--silent` run prompts for nothing and never writes flag or environment values to the file. That is what makes environment variables and flags one-shot overrides.
 - The CLI keeps `WP_SSH_CLONE_DB_PASSWORD` and `WP_SSH_LOCAL_ADMIN` out of the config file, including during `init` and `domains add`. The same applies to the one-run permissions `WP_SSH_SKIP_PSEUDONYMIZE` and `WP_SSH_ALLOW_PSEUDONYMIZED_PUSH`. Environment overrides leave existing file values intact. An interactive clone also keeps `--db-password` out of the file.
-- `--integration` passed to `pull`, `push`, or `clone` is never written; only `init --integration` pins the runtime in the file.
+- `--integration` passed to `pull`, `push`, or `clone` is never written; pin the runtime with `init --integration` or `config set integration`.
 - DDEV runs never prompt for values, so they leave `.ddev/wp-ssh.yaml` as it is.
 - `domains add` edits the domain mappings in the file.
+
+## Inspect and edit project settings
+
+Use `init` for first setup. For a single change, use `config` from the project root. Flags go before the key.
+
+```bash
+wp-ssh-bridge config schema
+wp-ssh-bridge config show
+wp-ssh-bridge config set local_wp_path public
+wp-ssh-bridge config set --config-file demo.yaml skip_placeholders true
+wp-ssh-bridge config unset local_wp_path
+```
+
+`schema` prints JSON Schema without loading a project. It includes types, descriptions, fixed defaults and `x-env` names. For example, `wp-ssh-bridge config schema | jq '.properties.plugin_remove_file'` explains the plugin list. `show` prints the saved YAML settings with passwords, administrator credentials and kept text hidden. Environment overrides and runtime defaults are omitted.
+
+`set` validates the new settings before saving. Use `true` or `false` for switches. `unset` removes the saved key so the usual defaults and overrides apply again. Keep secrets in the environment. The CLI rejects passwords and kept text as `config set` arguments and accepts `local_admin` only as `none`. These edits leave provider files alone. After changing a DDEV provider name, run `wp-ssh-bridge provider install`.
+
+For a list, pass the complete YAML sequence as one argument. This replaces any previous entries for that key. For example, to empty the contents of a custom log table when pseudonymizing, run
+
+```bash
+wp-ssh-bridge config set pseudonymize_rules '- table: custom_logs
+  drop: true'
+```
+
+Use [`domains add`](#domain-mappings) to append a mapping and [`plugins block` or `plugins unblock`](/docs/troubleshooting/blocked-plugins#adding-your-own) for individual plugins.
 
 ## A complete config file
 
@@ -426,7 +451,7 @@ wp-ssh-bridge plugins remove
 | `--skip-cache-rebuild` | Do not rebuild page builder CSS after the database transfer. Also `skip_cache_rebuild` and `WP_SSH_SKIP_CACHE_REBUILD`. |
 | `--db-reset` | Which tables to remove after the import when the dump does not contain them: `database`, `installation`, or `none`. Pull and clone. Also `db_reset` and `WP_SSH_DB_RESET`. |
 | `--skip-pseudonymize` | Pull only. Transfer real personal data instead of pseudonyms, after a person types `real data` at a terminal. |
-| `--local-admin` | Pull only. Administrator to create in a pseudonymized copy, as `login:password`, or `none`. Also `local_admin` and `WP_SSH_LOCAL_ADMIN`. |
+| `--local-admin` | `pull` and [`pseudonymize`](/docs/commands/pseudonymize). Administrator to create in a pseudonymized copy, as `login:password`, or `none`. Also `local_admin` and `WP_SSH_LOCAL_ADMIN`. |
 | `--allow-pseudonymized-push` | Push only. Overwrite the target although the local database holds pseudonyms. |
 | `--force-scp` | Use tar over SSH even when rsync is available. |
 
@@ -444,6 +469,11 @@ wp-ssh-bridge plugins remove
 
 | Command | Flags |
 | --- | --- |
+| `config schema` | Prints JSON Schema without project flags. |
+| `config show`, `config set KEY VALUE`, `config unset KEY` | `--project-root`, `--config-file`, `--integration`. |
+| `plugins list` | `--json`, `--local-wp-path`, `--project-root`, `--config-file`, `--integration`. |
+| `plugins blocked`, `plugins block SLUG`, `plugins unblock SLUG` | `--project-root`, `--config-file`, `--integration`. |
+| `pseudonymize` | `--apply URL`, `--local-admin`, `--local-wp-path`, `--project-root`, `--config-file`, `--integration`. |
 | `domains add` | `--old` and `--new` for the mapping, `--direction pull`, `push`, or `both` (the default), plus `--project-root`, `--config-file`, `--integration`, and, in DDEV, `--binary`. |
 | `domains list` | `--project-root`, `--config-file`, `--integration`. |
 | `plugins remove [wordpress-root]` | `--project-root`, `--config-file`, `--integration`. |
@@ -457,6 +487,15 @@ This is the command list `wp-ssh-bridge help` prints:
 
 ```text
 wp-ssh-bridge init [flags]                  Configure this project
+wp-ssh-bridge config schema                 Describe all configuration keys as JSON Schema
+wp-ssh-bridge config show [flags]           Show saved settings with secrets hidden
+wp-ssh-bridge config set [flags] KEY VALUE  Set one project setting
+wp-ssh-bridge config unset [flags] KEY      Remove one project setting
+wp-ssh-bridge plugins list [--json]         Show installed plugins, blocks and actions
+wp-ssh-bridge plugins blocked [flags]       List all blocked plugin slugs
+wp-ssh-bridge plugins block [flags] SLUG    Add a project block without deleting files
+wp-ssh-bridge plugins unblock [flags] SLUG  Remove a project block
+wp-ssh-bridge pseudonymize [--apply URL]    Preview or rewrite an installed WordPress database
 wp-ssh-bridge pull [flags]                  Pull database and files from the source host
 wp-ssh-bridge clone [flags]                 Pull as a site clone without dev-mode rewrites
 wp-ssh-bridge push [flags]                  Push database and files to the target host

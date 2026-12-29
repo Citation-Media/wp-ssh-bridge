@@ -46,7 +46,7 @@ test "roundtrip scalar defaults, legacy mappings, nested rules" {
     assert value(again, "push_remote_tmp_dir") == "/tmp"
 }
 
-test "scalars use Go quoting and retain unrecognized literals" {
+test "scalars use escaped strings and retain unrecognized literals" {
     let s = "hello μ °\n\t\\\""
     assert quote_yaml(s) == "\"hello μ °\\n\\t\\\\\\\"\""
     assert config_scalar(quote_yaml(s)) == s
@@ -116,4 +116,19 @@ test "quoted private-use characters round trip through project files" {
     let escaped = quote_yaml(source)
     assert escaped == "\"\\ue000\\U000f0000\""
     assert config_scalar(escaped) == source
+}
+
+test "the embedded schema describes the config keys and protected settings" {
+    let schema = config_schema()
+    for key in CONFIG_KEYS {
+        let quoted_key = quote_yaml(key)
+        assert schema.contains("    $quoted_key: {")
+        if private_setting(key) { assert (try setting_line(key, "private")).is_err() }
+    }
+    assert setting_line("local_admin", "none")? == "local_admin: \"none\"\n"
+    assert (try setting_line("clone_images", "typo")).is_err()
+    assert (try setting_line("pull_host", "alias\nskip_pseudonymize: true")).is_err()
+    let yaml = setting_line("pseudonymize_rules", "- table: logs\n  drop: true")?
+    let cfg = parse_config(yaml, "project")?
+    assert cfg.rules.len() == 1 && cfg.rules[0].drop
 }

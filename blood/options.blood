@@ -29,7 +29,16 @@ priv fn options(command: str, binary: str) -> Vec<Flag> {
             flags.push(Flag { name: "binary", description: "binary path used by generated provider files", initial: binary.clone() })
             flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })
         }
-        "domains list" => {
+        "domains list" | "config set" | "config unset" | "config show" | "plugins list" | "plugins blocked" | "plugins block" | "plugins unblock" | "pseudonymize" => {
+            if command == "plugins list" {
+                flags.push(Flag { name: "json", description: "print the installed plugin inventory as JSON", boolean: true })
+                flags.push(Flag { name: "local-wp-path", description: "local WordPress root" })
+            }
+            if command == "pseudonymize" {
+                flags.push(Flag { name: "apply", description: "rewrite this database only if its siteurl matches exactly (default: preview)" })
+                flags.push(Flag { name: "local-admin", description: "local administrator login:password or none" })
+                flags.push(Flag { name: "local-wp-path", description: "local WordPress root" })
+            }
             flags.push(Flag { name: "project-root", description: "project root (default: detected from the working directory)" })
             flags.push(Flag { name: "config-file", description: "YAML config file path" })
             flags.push(Flag { name: "integration", description: "pin the runtime: ddev, wp-env, or standalone" })

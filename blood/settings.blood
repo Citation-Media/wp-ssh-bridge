@@ -1,0 +1,156 @@
+namespace bridge
+
+priv fn settings_text(path: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return ""
+        std.sys.IoError { kind, .. } => fail install_error("read", path, kind)
+        std.Malformed { .. } => fail ConfigError { message: "invalid UTF-8 in $path" }
+    }
+}
+
+priv fn replace_settings(path: str, text: str) needs { std.sys.Fs } fails { ConfigError } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind != .File {
+        fail ConfigError { message: "refusing to replace a symlink or special file" }
+    }
+    let dir = std.path.parent(path) ?? "."
+    ensure_project_dir(dir)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("wp-ssh-edit")
+    let tmp = std.path.join(dir, ".wp-ssh-edit-$pid-$nonce")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, 384) catch {
+        std.sys.IoError { kind, .. } => fail install_error("open", tmp, kind)
+    }
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    std.sys.Fs.write_all(fd, text) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail install_error("write", tmp, kind)
+        }
+    }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, .. } => fail install_error("close", tmp, kind)
+    }
+    std.sys.Fs.rename(tmp, path) catch {
+        std.sys.IoError { kind, .. } => fail install_error("rename", path, kind)
+    }
+}
+
+priv fn private_setting(key: str) -> bool {
+    key is "local_admin" | "clone_db_password" | "pseudonymize_keep_text"
+}
+
+priv fn setting_line(key: str, raw: str) -> str fails { ConfigError } {
+    if key is "pull_domain_replacements" | "push_domain_replacements" | "pseudonymize_rules" {
+        if !trim_space(raw).starts_with("-") || raw.contains("\r") { fail ConfigError { message: "expected a YAML list as the value" } }
+        let block = "$key:\n"
+        for line in raw.lines() { block.push("  $line\n") }
+        return block
+    }
+    if private_setting(key) && !(key == "local_admin" && raw == "none") {
+        fail ConfigError { message: "use the environment or private YAML for sensitive settings" }
+    }
+    if raw.is_empty() || raw.contains("\r") || raw.contains("\n") ||
+        (key == "integration" && !(raw is "standalone" | "wp-env" | "ddev")) ||
+        (key == "db_reset" && !(raw is "none" | "installation" | "database")) {
+        fail ConfigError { message: "invalid setting value; see config schema" }
+    }
+    if key == "provider" { validate_provider_name(raw)? }
+    if config_bool(key) {
+        if !(raw is "true" | "false") { fail ConfigError { message: "expected true or false" } }
+        return "$key: $raw\n"
+    }
+    let encoded = quote_yaml(raw)
+    "$key: $encoded\n"
+}
+
+priv fn project_settings(c: Call, rt: Runtime)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ConfigError, HostError, std.sys.IoError } {
+    let body = settings_text(rt.path)?
+    let cfg = parse_config(body, rt.path) catch {
+        ConfigError { .. } => fail ConfigError { message: "cannot parse the project settings" }
+    }
+    if c.command.starts_with("plugins ") {
+        let saved = value(cfg, "plugin_remove_file")
+        apply_env(mut cfg)
+        if c.command != "plugins blocked" && saved != value(cfg, "plugin_remove_file") {
+            fail ConfigError { message: "unset WP_SSH_PULL_PLUGIN_REMOVE_FILE before editing the project block list" }
+        }
+        return plugin_settings(c, rt.root, cfg)?
+    }
+    let key = c.args.get(0) ?? ""
+    let show = c.command == "config show"
+    if !show && !is_config_key(key) {
+        fail ConfigError { message: "expected a configuration key; see config schema" }
+    }
+    let out = ""
+    let replacement = if c.command == "config set" { setting_line(key, c.args[1])? } else { "" }
+    let skipping = false
+    for line in body.lines() {
+        let name = trim_space(line[0..(line.find(":") ?? line.len())])
+        if show {
+            if trim_space(line).starts_with("#") || trim_space(line).is_empty() { continue }
+            let raw = trim_space(line[(line.find(":") ?? 0)+1..line.len()])
+            if private_setting(name) && !(name == "local_admin" && (raw is "none" | "\"none\"")) {
+                out.push("$name: \"[redacted]\"\n")
+                continue
+            }
+        } else if !name.is_empty() && !name.starts_with("#") {
+            if !line.starts_with(" ") {
+                skipping = name == key || (key == "pull_domain_replacements" && name == "domain_replacements")
+                if skipping {
+                    out.push(replacement)
+                    replacement = ""
+                }
+            }
+            if skipping { continue }
+        }
+        out.push("$line\n")
+    }
+    if show { return std.sys.Stdio.write_out(out)? }
+    out.push(replacement)
+    let updated = parse_config(out, rt.path) catch {
+        ConfigError { .. } => fail ConfigError { message: "invalid project settings" }
+    }
+    validate_reset(updated)?
+    validate_privacy(updated)?
+    validate_target(updated, "pull", false)?
+    validate_target(updated, "push", false)?
+    if out != body { replace_settings(rt.path, out)? }
+}
+
+priv fn plugin_settings(c: Call, root: str, cfg: Config)
+    needs { std.sys.Fs, std.sys.Stdio } fails { ConfigError, HostError, std.sys.IoError } {
+    let slugs: Set<str> = Set.new()
+    plugin_slugs(mut slugs, plugin_list(), "embedded default plugin list")?
+    let path = plugin_file(root, cfg)
+    let raw = c.args.get(0) ?? ""
+    let slug = plugin_slug(raw)
+    let builtin = slugs.contains(slug)
+    if !path.is_empty() { read_custom_plugins(mut slugs, path)? }
+    if c.command == "plugins blocked" {
+        let names: Vec<str> = []
+        for name in slugs.items_view() { names.push(name.clone()) }
+        names.sort()
+        for name in names { std.sys.Stdio.write_out("$name\n")? }
+        return
+    }
+    let check: Set<str> = Set.new()
+    if slug.is_empty() || slug.starts_with("-") || slug == "." || raw.contains("#") || raw.contains("\n") || raw != trim_space(raw) ||
+        (try plugin_slugs(mut check, raw, "argument")).is_err() {
+        fail ConfigError { message: "expected one plugin slug or basename" }
+    }
+    let block = c.command == "plugins block"
+    if block && slugs.contains(slug) { return }
+    if builtin { fail ConfigError { message: "built-in plugin blocks cannot be removed" } }
+    if path.is_empty() { fail ConfigError { message: "set plugin_remove_file first with config set plugin_remove_file .wp-ssh-plugins.txt" } }
+    if !block && !slugs.contains(slug) { return }
+    let body = settings_text(path)?
+    let out = ""
+    for line in body.lines() {
+        let end = line.find("#") ?? line.len()
+        if !block && plugin_slug(trim_space(line[0..end])) == slug {
+            if end < line.len() { out.push(line[end..line.len()]); out.push("\n") }
+        } else { out.push("$line\n") }
+    }
+    if block { out.push("$slug\n") }
+    replace_settings(path, out)?
+}

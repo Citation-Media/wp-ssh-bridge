@@ -13,6 +13,7 @@ priv struct Call {
     command: str
     flags: Map<str, str> = Map.new()
     root: str = ""
+    args: Vec<str> = []
     help_level: Option<cli.HelpLevel> = .None
 }
 
@@ -26,7 +27,7 @@ priv fn enabled(call: Call, key: str) -> bool {
 
 priv fn provider_commands() -> Vec<str> {
     ["install", "generate", "info", "auth", "db-pull", "files-pull", "files-import", "post-pull",
-     "db-push", "files-push", "post-push", "sanitize-config", "remove-blocked-plugins"]
+     "db-push", "files-push", "post-push"]
 }
 
 priv fn command_name(args: Vec<str>) -> (str, u64) fails { CliError } {
@@ -34,23 +35,27 @@ priv fn command_name(args: Vec<str>) -> (str, u64) fails { CliError } {
     let sub = args.get(1) ?? ""
     match first {
         "help" | "--help" | "-h" => ("help", 1)
-        "version" | "init" | "pull" | "push" | "clone" => (first, 1)
-        "migrate" => fail CliError { message: r#"the "migrate" command was renamed to "clone"; run "wp-ssh-bridge clone" with the same flags"# }
+        "version" | "init" | "pull" | "push" | "clone" | "pseudonymize" => (first, 1)
+        "config" => {
+            if sub is "schema" | "show" | "set" | "unset" { return ("config $sub", 2) }
+            fail CliError { message: "usage: wp-ssh-bridge config {schema|show|set KEY VALUE|unset KEY}" }
+        }
         "plugins" => {
-            if sub != "remove" { fail CliError { message: "usage: wp-ssh-bridge plugins remove [wordpress-root]" } }
+            if sub is "list" | "blocked" | "block" | "unblock" { return ("plugins $sub", 2) }
+            if sub != "remove" { fail CliError { message: "usage: wp-ssh-bridge plugins {list|blocked|block SLUG|unblock SLUG|remove [wordpress-root]}" } }
             ("plugins remove", 2)
         }
         "domains" => {
             if args.len() < 2 { fail CliError { message: "usage: wp-ssh-bridge domains {add|list}" } }
             match sub {
-                "configure" | "add" => ("domains add", 2)
+                "add" => ("domains add", 2)
                 "list" => ("domains list", 2)
                 _ => fail CliError { message: "unknown domains command ${quoted(sub)}" }
             }
         }
         "provider" => {
             if args.len() < 2 {
-                fail CliError { message: "usage: wp-ssh-bridge provider {install|generate|info|auth|db-pull|files-pull|files-import|post-pull|db-push|files-push|post-push|sanitize-config|remove-blocked-plugins}" }
+                fail CliError { message: "usage: wp-ssh-bridge provider {install|generate|info|auth|db-pull|files-pull|files-import|post-pull|db-push|files-push|post-push}" }
             }
             for name in provider_commands() {
                 if sub == name { return ("provider $sub", 2) }
@@ -154,6 +159,16 @@ priv fn parse(args: Vec<str>, binary: str, display: CliDisplay) -> Call fails { 
             if args.len() - i > 1 { fail CliError { message: "too many arguments for $name" } }
             call.root = args[i].clone()
         }
+    }
+    if name == "pseudonymize" && i < args.len() { fail CliError { message: "usage: wp-ssh-bridge pseudonymize [--apply URL]" } }
+    if name.starts_with("config ") || (name.starts_with("plugins ") && name != "plugins remove") {
+        let n: u64 = match name {
+            "config set" => 2
+            "config unset" | "plugins block" | "plugins unblock" => 1
+            _ => 0
+        }
+        if args.len() - i != n { fail CliError { message: "$name expects $n positional arguments" } }
+        call.args = args[i..args.len()].to_vec()
     }
     validate_options(call)?
     call

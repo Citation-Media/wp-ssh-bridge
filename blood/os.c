@@ -1,5 +1,8 @@
 // Narrow POSIX, zlib and libdeflate bindings. All WP, SSH and SQL behavior lives in Blood.
 #define _GNU_SOURCE
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>

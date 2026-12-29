@@ -31,7 +31,7 @@ priv fn run(args: Vec<str>) needs { NativeIO, std.sys.Random, std.sys.Clock, std
         if display.interactive_help || first == "--help-all" { return write_reference("", help_level(first))? }
         return std.sys.Stdio.write_out(help())?
     }
-    if first is "provider" | "domains" | "plugins" | "completion" {
+    if first is "config" | "provider" | "domains" | "plugins" | "completion" {
         let sub = args.get(1) ?? ""
         if sub is "-h" | "--help" | "--help-all" { return write_reference(first, help_level(sub))? }
         if first == "completion" { return std.sys.Stdio.write_out(completion_script(args)?)? }
@@ -56,6 +56,7 @@ priv fn run(args: Vec<str>) needs { NativeIO, std.sys.Random, std.sys.Clock, std
             let v = if enabled(c, "short") { build_version() } else { build_details() }
             std.sys.Stdio.write_out("$v\n")?
         }
+        "config schema" => std.sys.Stdio.write_out(config_schema())?
         "provider generate" => std.sys.Stdio.write_out(generate(c)?)?
         _ => project(c)?
     }

@@ -16,79 +16,51 @@ permissions:
 
 env:
   APP_NAME: wp-ssh-bridge
-  GO_VERSION: "1.27.x"
+  BLOOD_CPU: generic
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Test
-        run: go test ./...
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - run: scripts/check-blood.sh
 
   build:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
+          - {os: darwin, arch: amd64, runner: macos-15}
+          - {os: darwin, arch: arm64, runner: macos-15}
+          - {os: linux, arch: amd64, runner: ubuntu-24.04}
+          - {os: linux, arch: arm64, runner: ubuntu-24.04-arm}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
 
       - name: Resolve version
         id: version
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "value=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "value=$MANUAL_VERSION" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build archive
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          set -eu
-          mkdir -p dist
-          archive="${APP_NAME}_${VERSION}_${GOOS}_${GOARCH}"
-          go build \
-            -trimpath \
-            -ldflags "-s -w -X github.com/Citation-Media/wp-ssh-bridge/internal/version.Version=${VERSION} -X github.com/Citation-Media/wp-ssh-bridge/internal/version.Commit=${GITHUB_SHA} -X github.com/Citation-Media/wp-ssh-bridge/internal/version.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            -o "dist/${APP_NAME}" \
-            ./cmd/wp-ssh-bridge
-          tar -C dist -czf "dist/${archive}.tar.gz" "${APP_NAME}"
-          rm "dist/${APP_NAME}"
+        run: scripts/release-archive.sh "${{ matrix.os }}" "${{ matrix.arch }}"
 
       - name: Upload archive
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.APP_NAME }}_${{ steps.version.outputs.value }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          name: ${{ env.APP_NAME }}_${{ steps.version.outputs.value }}_${{ matrix.os }}_${{ matrix.arch }}
           path: dist/*.tar.gz
           if-no-files-found: error
 

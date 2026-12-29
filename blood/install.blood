@@ -58,16 +58,20 @@ pub fn write_project_file(path: str, text: str) needs { std.sys.Fs } fails { Con
     write_support_file(path, text, false)?
 }
 
+priv fn validate_provider_name(provider: str) fails { ConfigError } {
+    for ch in provider.chars() {
+        if !word_char(ch) {
+            fail ConfigError { message: "provider name must contain only letters, numbers, dots, underscores, or hyphens" }
+        }
+    }
+}
+
 pub fn install_project(root: str, ddev: bool, cfg: Config, binary: str, plugin_list: str)
     needs { std.sys.Fs, std.sys.Env } fails { ConfigError } {
     if ddev {
         let provider = value(cfg, "provider")
         if provider.is_empty() { provider = "wp-ssh" }
-        for ch in provider.chars() {
-            if !word_char(ch) {
-                fail ConfigError { message: "provider name must contain only letters, numbers, dots, underscores, or hyphens" }
-            }
-        }
+        validate_provider_name(provider)?
         let cmd = portable_binary(root, binary)
         let dir = std.path.join(root, ".ddev")
         write_project_file("$dir/providers/$provider.yaml", provider_yaml(provider, cmd))?

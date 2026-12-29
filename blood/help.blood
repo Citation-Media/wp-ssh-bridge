@@ -7,6 +7,15 @@ priv fn help() -> str {
 
     Usage:
       wp-ssh-bridge init [flags]                  Configure this project
+      wp-ssh-bridge config schema                 Describe all configuration keys as JSON Schema
+      wp-ssh-bridge config show [flags]           Show saved settings with secrets hidden
+      wp-ssh-bridge config set [flags] KEY VALUE  Set one project setting
+      wp-ssh-bridge config unset [flags] KEY      Remove one project setting
+      wp-ssh-bridge plugins list [--json]         Show installed plugins, blocks and actions
+      wp-ssh-bridge plugins blocked [flags]       List all blocked plugin slugs
+      wp-ssh-bridge plugins block [flags] SLUG    Add a project block without deleting files
+      wp-ssh-bridge plugins unblock [flags] SLUG  Remove a project block
+      wp-ssh-bridge pseudonymize [--apply URL]    Preview or rewrite an installed WordPress database
       wp-ssh-bridge pull [flags]                  Pull database and files from the source host
       wp-ssh-bridge clone [flags]                 Pull as a site clone without dev-mode rewrites
       wp-ssh-bridge push [flags]                  Push database and files to the target host
@@ -43,7 +52,7 @@ priv fn help() -> str {
       --skip-placeholders        Pull only; no stand-ins for the images a pull without uploads leaves out
       --db-reset string          Tables to remove after the import that the dump lacks: database, installation, or none
       --skip-pseudonymize        Pull only; transfer real personal data, after a typed confirmation in a terminal
-      --local-admin string       Pull only; administrator to create in a pseudonymized copy: login:password or none
+      --local-admin string       Administrator to create in a pseudonymized copy: login:password or none
                                  (default: admin:admin in DDEV, wp-env and standalone with a local development URL)
       --allow-pseudonymized-push Push only; overwrite the target although the local database holds pseudonyms
       --silent                   Do not prompt; use saved config, environment, and flags

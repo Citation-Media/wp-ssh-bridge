@@ -131,8 +131,6 @@ priv fn provider_step(command: str, t: Transfer, cfg: Config, lock: std.sync.Mut
             post_push(cfg)?
             rebuild_caches(.Remote, cfg)
         }
-        "provider sanitize-config" => sanitize_local()?
-        "provider remove-blocked-plugins" => plugins(t.root, cfg)?
         _ => fail CliError { message: "unknown provider runtime command ${quoted(command)}" }
     }
 }

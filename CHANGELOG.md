@@ -2,6 +2,14 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
+## Unreleased
+
+- Inspect the configuration schema and redacted project settings with `config schema` and `config show`. Edit a setting with `config set` or `config unset`.
+- See installed plugins, WordPress status and available actions with `plugins list` or `plugins list --json`. Use `plugins blocked` for the complete block list. `plugins block` and `plugins unblock` change project rules without deleting or deactivating plugins.
+- Build the CLI with Blood on Linux and macOS. Mac users now need macOS 14.4 or newer on Intel and Apple Silicon. The Go implementation and `go install` have been retired. The npm package and install script still select the binary for your machine.
+- Use `domains add` for domain mappings and `clone` for host transfers. Regenerate old DDEV providers to replace retired callbacks.
+- Preview pseudonymization on an installed development database with `pseudonymize`. After checking the target and backing it up, pass `--apply URL` to rewrite it without a pull.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added

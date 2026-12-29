@@ -11,7 +11,7 @@ buckets = defaultdict(list)
 for name, text in sorted(html5.items()):
     # scan_named_entity accepts at most sixteen alphanumeric characters.
     # HTML text also accepts a legacy prefix of an unknown reference.
-    # Go's html.UnescapeString omits the two references whose UTF-8
+    # Omit the two references whose UTF-8
     # expansion would be longer than the original reference.
     if name not in ("nGt;", "nLt;") and len(name.removesuffix(";")) <= 16:
         codes = ",".join(f"{ord(char):x}" for char in text)

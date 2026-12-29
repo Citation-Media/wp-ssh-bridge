@@ -99,27 +99,35 @@ EOF
 }
 
 build_cli() {
-    # Exercise the exact candidate being compared. A host build must also
-    # run in the Linux test image, including its libc and CPU requirements.
-    if [ -n "${WPSB_E2E_BINARY:-}" ]; then
-        [ -x "$WPSB_E2E_BINARY" ] || die "WPSB_E2E_BINARY must name an executable"
-        log "Staging $WPSB_E2E_BINARY for the host and Linux containers"
-        mkdir -p "$STATE/bin/linux"
-        for dir in "$STATE/bin" "$STATE/bin/linux"; do
-            install -m 755 "$WPSB_E2E_BINARY" "$dir/wp-ssh-bridge.new"
-            mv "$dir/wp-ssh-bridge.new" "$dir/wp-ssh-bridge"
-        done
-        return
-    fi
-    command -v go > /dev/null || die "go is required to build the CLI"
-    local arch commit ldflags
-    arch=$(docker version --format '{{.Server.Arch}}')
-    commit=$(git -C "$REPO_DIR" rev-parse --short HEAD 2> /dev/null || echo unknown)
-    ldflags="-X github.com/Citation-Media/wp-ssh-bridge/internal/version.Version=e2e-$commit"
-    log "Building wp-ssh-bridge for this machine and for linux/$arch"
+    local host linux dir binary arch
+    host="${WPSB_E2E_BINARY:-}"
+    linux="${WPSB_E2E_LINUX_BINARY:-}"
     mkdir -p "$STATE/bin/linux"
-    (cd "$REPO_DIR" && go build -ldflags "$ldflags" -o "$STATE/bin/wp-ssh-bridge" ./cmd/wp-ssh-bridge)
-    (cd "$REPO_DIR" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "$ldflags" -o "$STATE/bin/linux/wp-ssh-bridge" ./cmd/wp-ssh-bridge)
+    if [ -z "$host" ]; then
+        host="$REPO_DIR/dist/wp-ssh-bridge"
+        if [ "$(uname -s)" = Linux ]; then
+            "$REPO_DIR/scripts/build-blood.sh" --static
+        else
+            "$REPO_DIR/scripts/build-blood.sh"
+        fi
+    fi
+    if [ -z "$linux" ]; then
+        arch=$(docker version --format '{{.Server.Arch}}')
+        case "$(uname -s)-$(uname -m)-$arch" in
+            Linux-x86_64-amd64|Linux-aarch64-arm64) linux="$host" ;;
+            *)
+                docker build --platform "linux/$arch" -f "$E2E_DIR/builder.Dockerfile" \
+                    --output "type=local,dest=$STATE/container-build" "$REPO_DIR"
+                linux="$STATE/container-build/wp-ssh-bridge" ;;
+        esac
+    fi
+    for dir in "$STATE/bin" "$STATE/bin/linux"; do
+        binary="$host"
+        if [ "$dir" = "$STATE/bin/linux" ]; then binary="$linux"; fi
+        [ -x "$binary" ] || die "Expected executable at $binary"
+        install -m 755 "$binary" "$dir/wp-ssh-bridge.new"
+        mv "$dir/wp-ssh-bridge.new" "$dir/wp-ssh-bridge"
+    done
 }
 
 prepare() {

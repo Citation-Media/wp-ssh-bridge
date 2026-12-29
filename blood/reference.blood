@@ -1,6 +1,6 @@
 namespace bridge
 
-// Keep the Go-compatible flag parser for transfers. Materialize the Blood
+// Keep the flag parser for transfers. Materialize the Blood
 // command tree only for documentation, completions and spelling errors.
 priv fn option_section(name: str) -> str {
     if name.starts_with("push-") { return "Push target" }
@@ -28,7 +28,7 @@ priv fn reference_flags(mut s: cli.Spec, id: cli.CmdId, command: str) {
         let key = f.name
         if key == "y" { continue }
         if command == "init" && (key is "skip-db" | "skip-files" | "skip-import") { continue }
-        if command != "pull" && (key is "local-admin" | "skip-pseudonymize") { continue }
+        if command != "pseudonymize" && command != "pull" && (key is "local-admin" | "skip-pseudonymize") { continue }
         if command != "push" && key == "allow-pseudonymized-push" { continue }
         if command == "push" && (key is "skip-import" | "skip-placeholders" | "db-reset") { continue }
         if command == "clone" && (key is "skip-placeholders" | "clone-images") { continue }
@@ -72,6 +72,7 @@ priv fn reference(width: u64) -> cli.Spec {
     let s = cli.root("wp-ssh-bridge", "Sync WordPress databases and files over SSH.")
     for (name, about) in [
         ("init", "Configure a project and install DDEV provider files when needed.")
+        ("pseudonymize", "Preview an installed database. Back it up before applying the rewrite with --apply URL.")
         ("pull", "Copy a site locally. Personal data is replaced by default.")
         ("push", "Overwrite files and database tables on the remote target.")
         ("clone", "Copy a site to this host, keeping real data and all uploads.")
@@ -81,11 +82,31 @@ priv fn reference(width: u64) -> cli.Spec {
         reference_flags(mut s, id, name)
     }
     let domains = cli.sub(mut s, cli.ROOT_CMD, "domains", "Manage domain replacements.")
-    let add = cli.sub_aliased(mut s, domains, "add", ["configure"], "Add a domain replacement.")
+    let add = cli.sub(mut s, domains, "add", "Add a domain replacement.")
     reference_flags(mut s, add, "domains add")
     let list = cli.sub(mut s, domains, "list", "Show configured replacements.")
     reference_flags(mut s, list, "domains list")
-    let plugins = cli.sub(mut s, cli.ROOT_CMD, "plugins", "Manage blocked plugins.")
+    let plugins = cli.sub(mut s, cli.ROOT_CMD, "plugins", "Inspect installed plugins and manage pull blocks.")
+    let config = cli.sub(mut s, cli.ROOT_CMD, "config", "Inspect and edit project settings.")
+    for (name, about) in [
+        ("config schema", "Describe all configuration keys as JSON Schema.")
+        ("config show", "Show saved settings with secrets hidden.")
+        ("config set", "Set one project setting.")
+        ("config unset", "Remove one project setting.")
+        ("plugins list", "Show installed plugins, activation and block status, and available actions.")
+        ("plugins blocked", "List all blocked plugin slugs, including those absent locally.")
+        ("plugins block", "Add a project block without deleting files.")
+        ("plugins unblock", "Remove a project block.")
+    ] {
+        let group = if name.starts_with("plugins ") { plugins } else { config }
+        let id = cli.sub(mut s, group, name[(name.find(" ") ?? 0)+1..name.len()].clone(), about.clone())
+        reference_flags(mut s, id, name)
+        if name is "config set" | "config unset" | "plugins block" | "plugins unblock" {
+            let key = if group == config { "KEY" } else { "SLUG" }
+            let _ = cli.arg(mut s, id, "key", .One, cli.Attrs { role: .Positional { value_name: key } })
+            if name == "config set" { let _ = cli.arg(mut s, id, "value", .One, cli.Attrs { role: .Positional { value_name: "VALUE" } }) }
+        }
+    }
     let remove = cli.sub(mut s, plugins, "remove", "Remove blocked plugins from a local site.")
     reference_flags(mut s, remove, "plugins remove")
     let _ = cli.arg(mut s, remove, "root", .Maybe, cli.Attrs {
@@ -191,7 +212,7 @@ test "help respects option values, positional arguments and the option terminato
 }
 
 test "completion choices and command aliases match the parser" {
-    assert reference_page("domains configure", .Long, 80)? == reference_page("domains add", .Long, 80)?
+    assert reference_page("plugins list", .Long, 80)?.contains("--json")
     let push = reference_page("push", .Long, 80)?
     assert push.contains("--allow-pseudonymized-push") && !push.contains("--skip-pseudonymize")
     assert (try completion_script(["completion", "unknown"])).is_err()

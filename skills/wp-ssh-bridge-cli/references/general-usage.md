@@ -52,6 +52,21 @@ A destination is `user@host[:port]`, an `ssh://user@host:port` URL, or an alias 
 
 Remote WordPress paths must be absolute and point to a WordPress root containing `wp-config.php`.
 
+## Inspect or change a project
+
+```bash
+wp-ssh-bridge config schema
+wp-ssh-bridge config show
+wp-ssh-bridge config set local_wp_path public
+wp-ssh-bridge config unset local_wp_path
+wp-ssh-bridge plugins list --json
+wp-ssh-bridge plugins blocked
+```
+
+`config show` omits environment overrides. Use `domains add` to append a mapping. `config set` with a list replaces every entry in that key. `plugins list` reads installed WordPress plugins and marks each available action. `plugins blocked` reads the complete block list without WordPress. Use `plugins block SLUG` or `plugins unblock SLUG` to edit the configured `plugin_remove_file` without deleting plugins.
+
+On an installed copy, preview with `wp-ssh-bridge pseudonymize`. Follow the target and backup checks in the skill before `--apply URL`. Inspect `wp option get wp_ssh_bridge_pseudonymized` and verify representative records. Existing files and backups may contain personal data.
+
 ## Config Mode
 
 Standalone config lives at:
@@ -78,8 +93,7 @@ skip_search_replace: false
 # Optional. Pins the runtime instead of detecting it: ddev, wp-env, or standalone.
 # Also available as --integration and WP_SSH_INTEGRATION. A pin is strict and fails
 # rather than silently falling back, so use it when a repo is ambiguous. A one-shot
-# --integration flag on pull/push is not persisted; only `init --integration` writes
-# this key.
+# --integration flag on pull/push is not persisted; use `init --integration` or `config set integration` to persist it.
 integration: "standalone"
 ```
 
@@ -221,7 +235,7 @@ Use these only when the user needs a partial or special operation:
 --skip-maintenance-mode  do not enable WordPress maintenance mode around the import
 --skip-cache-rebuild     skip page builder CSS rebuild (config skip_cache_rebuild, env WP_SSH_SKIP_CACHE_REBUILD)
 --db-reset <mode>        pull and clone: tables to remove after the import when the dump lacks them: database, installation, or none (config db_reset, env WP_SSH_DB_RESET)
---local-admin <value>    pull only: administrator to create in a pseudonymized copy, login:password or none; default admin:admin in DDEV, wp-env and standalone with a recognized development URL, otherwise none (config local_admin, env WP_SSH_LOCAL_ADMIN)
+--local-admin <value>    pull or pseudonymize: administrator to create in a pseudonymized copy, login:password or none; default admin:admin in DDEV, wp-env and standalone with a recognized development URL, otherwise none (config local_admin, env WP_SSH_LOCAL_ADMIN)
 --force-scp              use the tar-over-SSH transport even when rsync exists
 --yes, -y                skip the confirmation prompt of a direct DDEV run
 --silent                 no prompts; take every value from config, environment, and flags

@@ -1,0 +1,8 @@
+*
+!blood/
+blood/.blood/
+blood/wp-ssh-bridge
+!scripts/
+scripts/*
+!scripts/install-blood.sh
+!scripts/build-blood.sh

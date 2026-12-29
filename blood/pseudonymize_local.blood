@@ -1,0 +1,105 @@
+namespace bridge
+
+// The local runtime already supplies the common WP flags. Keep the table
+// selection and schema-only exports identical to a pseudonymizing pull.
+priv fn local_export_argv(s: Session, spec: PseudonymizeSpec) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env } fails { HostError } {
+    let args = local_wp_argv(s, s.t.runtime.root, local_root(s), WPCommand { side: "local", mode: "silent", args: [] })?
+    let script = r#"set -eu; wp_ssh_wp() { while true; do case "$1" in --allow-root|--skip-plugins|--skip-themes) shift;; *) break;; esac; done; "#
+    for arg in args { script.push(shell_word(arg)); script.push(" ") }
+    script.push(r#""$@"; }; "#)
+    let order = shell_word(std.text.join(pseudonymize_dump_order(), " "))
+    let skip = shell_word(std.text.join(pseudonymize_schema_only_tables(spec), " "))
+    script.push(select_tables("wp_ssh_wp", true))
+    script.push(stream_tables("wp_ssh_wp", order, skip))
+    ["sh", "-c", script]
+}
+
+priv fn rewrite_target(s: Session) -> (str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let prefix = stage_local_prefix(s)
+    if prefix.is_empty() { fail HostError { message: "cannot determine the installed table prefix" } }
+    let table = "`${prefix}options`"
+    let query = "SELECT option_value, EXISTS (SELECT 1 FROM $table WHERE option_name = 'wp_ssh_bridge_pseudonymized') FROM $table WHERE option_name = 'siteurl'"
+    let row = local_wp(s, WPCommand { side: "local", mode: "output", args: ["db", "query", query, "--skip-column-names"] })?
+    let fields = trim_space(row).split("\t")
+    let site = fields.get(0) ?? ""
+    if fields.len() != 2 || !(fields[1] is "0" | "1") || !(site.starts_with("https://") || site.starts_with("http://")) ||
+        site.contains("@") || site.contains("?") || site.contains("#") || site.contains(" ") || site.contains("\n") ||
+        site.contains("\r") || site.contains("\x1b") {
+        fail HostError { message: "cannot verify the installed WordPress siteurl and pseudonymization marker" }
+    }
+    if fields[1] == "1" {
+        fail HostError { message: "this installation is already marked as pseudonymized" }
+    }
+    (prefix, site)
+}
+
+priv fn rewrite_wp(s: Session, move args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { HostError } {
+    let _ = local_wp(s, WPCommand { side: "local", mode: "silent", args: move args })?
+}
+
+priv fn finish_rewrite(s: Session, activated: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !activated { return }
+    rewrite_wp(s, ["maintenance-mode", "deactivate"]) catch {
+        HostError { .. } => { ui("warning", "Could not disable local maintenance mode"); return }
+    }
+    ui("success", "Local maintenance mode disabled")
+}
+
+priv fn rewrite_local(mut s: Session, apply: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, NativeIO, std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { HostError } {
+    rewrite_wp(s, ["core", "is-installed"]) catch {
+        HostError { .. } => fail HostError { message: "an installed local WordPress site and working WP-CLI are required" }
+    }
+    let (prefix, site) = rewrite_target(s)?
+    ui("info", "WordPress siteurl: $site (prefix $prefix)")
+    let activated = false
+    if !apply.is_empty() {
+        if site != apply { fail HostError { message: "--apply must exactly match the installed siteurl" } }
+        ui("warning", "Rewriting the installed database. Import is not atomic; keep a separate backup.")
+        if (try rewrite_wp(s, ["maintenance-mode", "is-active"])).is_err() {
+            rewrite_wp(s, ["maintenance-mode", "activate"])?
+            activated = true
+        }
+    }
+    defer finish_rewrite(s, activated)
+    let base = download_dir(s)
+    sync_make_dir(base)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("pseudonymize")
+    let dir = std.path.join(base, "pseudonymize-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(dir, 448) catch {
+        std.sys.IoError { kind, .. } => fail local_io("mkdir", dir, kind)
+    }
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    s.dump.local = std.path.join(dir, "db.sql.gz")
+    let data = stream_export(s, true)?
+    report_export(data.report)
+    let d = StageDump { prefix: data.prefix.clone() }
+    s.stage.path = stage_unpack(mut d, dir, data.sql_bytes)?
+    let (current, url) = rewrite_target(s)?
+    let inventory = stage_inventory(s, d.tables.clone())?
+    let expected = installation(inventory.existing, prefix)
+    expected.sort()
+    d.tables.sort()
+    if current != prefix || url != site || data.prefix != prefix || !d.tables.contains("${prefix}options") ||
+        !d.tables.contains("${prefix}users") || d.tables != expected {
+        fail HostError { message: "the installation or its table list differs from the export; nothing was imported" }
+    }
+    if apply.is_empty() {
+        ui("info", "Preview only. Back up the database before running pseudonymize --apply ${shell_word(site)}")
+        return ""
+    }
+    rewrite_wp(s, ["db", "import", stage_import_path(s)?]) catch {
+        HostError { .. } => fail HostError { message: "local import failed; the database may be partially rewritten, restore your backup" }
+    }
+    rewrite_wp(s, ["cache", "flush"]) catch {
+        HostError { .. } => fail HostError { message: "database imported but cache flush failed; clear the object cache before use" }
+    }
+    if !marked_copy(push_option(s, "wp_ssh_bridge_pseudonymized") ?? "") {
+        fail HostError { message: "database imported but could not verify its pseudonymization marker" }
+    }
+    site
+}
