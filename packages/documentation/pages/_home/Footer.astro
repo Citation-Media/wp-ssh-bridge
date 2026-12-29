@@ -11,7 +11,7 @@ const year = new Date().getFullYear();
     <div>
       <p class="font-display text-sm font-semibold text-foreground">{config.title}</p>
       <p class="mt-1 text-sm text-muted-foreground">
-        WordPress sync over plain SSH, built and maintained by Citation Media.
+        WordPress sync over plain SSH.
       </p>
     </div>
     <nav class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
@@ -21,7 +21,17 @@ const year = new Date().getFullYear();
       <a class="transition-colors hover:text-foreground" href="/changelog/rss.xml">RSS</a>
     </nav>
   </div>
-  <div class="mx-auto max-w-6xl px-6 pb-10 text-xs text-muted-foreground">
-    © {year} Citation Media
-  </div>
+  <nav aria-label="Company and legal" class="mx-auto flex max-w-6xl flex-wrap gap-x-6 gap-y-2 px-6 pb-10 text-sm text-muted-foreground">
+    {config.footer?.links.map(({ label, href }, index) => (
+      <span class="whitespace-nowrap">
+        {index === 0 && `© ${year} `}
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="transition-colors hover:text-foreground focus-visible:text-foreground"
+        >{label}</a>
+      </span>
+    ))}
+  </nav>
 </footer>

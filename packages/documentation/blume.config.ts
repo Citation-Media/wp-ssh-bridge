@@ -53,6 +53,14 @@ export default defineConfig({
     repo: "https://github.com/Citation-Media/wp-ssh-bridge",
   },
 
+  footer: {
+    links: [
+      { label: "Citation Media", href: "https://citation.media/" },
+      { label: "Impressum", href: "https://citation.media/impressum/" },
+      { label: "Datenschutz", href: "https://citation.media/datenschutz/" },
+    ],
+  },
+
   // "Last updated" from git history. CI checks out with fetch-depth: 0 so the
   // dates are real; release-sourced changelog pages carry their own date.
   lastModified: "git",
