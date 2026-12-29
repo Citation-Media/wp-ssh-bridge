@@ -166,7 +166,7 @@ func (a *App) commandInit(args []string) error {
 		}
 	}
 
-	cfg, err := loadConfigForRuntime(runtime, opts.ConfigFile)
+	cfg, err := loadConfigForEdit(runtime, opts.ConfigFile)
 	if err != nil {
 		return err
 	}
@@ -606,7 +606,7 @@ func (a *App) commandDomainsAdd(args []string) error {
 		return err
 	}
 	adapter := adapterForRuntime(runtime)
-	cfg, err := loadConfigForRuntime(runtime, *configFile)
+	cfg, err := loadConfigForEdit(runtime, *configFile)
 	if err != nil {
 		return err
 	}
@@ -1135,6 +1135,12 @@ func (opts configOptions) rejectOperationFlags(command string) error {
 		return fmt.Errorf("--skip-files only applies to pull or push, not %s", command)
 	case opts.SkipImport:
 		return fmt.Errorf("--skip-import only applies to pull, not %s", command)
+	case opts.LocalAdmin != "":
+		return fmt.Errorf("--local-admin only applies to pull, not %s", command)
+	case opts.SkipPseudonymize:
+		return fmt.Errorf("--skip-pseudonymize only applies to pull, not %s", command)
+	case opts.AllowPseudonymized:
+		return fmt.Errorf("--allow-pseudonymized-push only applies to push, not %s", command)
 	case opts.hasCloneDBOptions():
 		return fmt.Errorf("--db-* options only apply to clone, not %s", command)
 	default:

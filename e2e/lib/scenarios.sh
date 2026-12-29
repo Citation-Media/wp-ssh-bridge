@@ -613,10 +613,14 @@ expect_source_holds() { # table...
 }
 
 source_checksums() {
-    local table
+    # One round trip keeps the interval between the first and last
+    # checksums short, even with both shop plugins installed.
+    local table names=""
     for table in $(tables source); do
-        sql source "CHECKSUM TABLE \`$table\`"
+        names="${names:+$names,}\`$table\`"
     done
+    [ -n "$names" ] || return 1
+    sql source "CHECKSUM TABLE $names"
 }
 
 expect_source_clean_after_pull() { # checksums before
@@ -756,6 +760,14 @@ scenario_pseudonymize_keep_users() {
     seed source workstation
     printf 'pseudonymize_keep_user_ids: "1"\n' | in_machine workstation sh -c 'cat >> /work/.wp-ssh.yaml'
     sql source "INSERT INTO abc_users (ID, user_login, user_pass, user_nicename, user_email, display_name) VALUES (2, 'canary', 'x', 'canary', 'canary@realmail.test', 'Canary')"
+    # Bit 62 of a real user ID must never turn into a keep exemption on a linked order.
+    local large_id=4611686018427387905
+    sql source "INSERT INTO abc_users (ID, user_login, user_pass, user_nicename, user_email, display_name)
+        VALUES ($large_id, 'canary-high', 'x', 'canary-high', 'canary-high@realmail.test', 'Canary High');
+        CREATE TABLE abc_wc_orders (id bigint unsigned PRIMARY KEY, customer_id bigint unsigned, billing_email varchar(255));
+        INSERT INTO abc_wc_orders VALUES (9, $large_id, 'canary-high@realmail.test');
+        CREATE TABLE abc_wc_order_addresses (order_id bigint unsigned, first_name varchar(255), last_name varchar(255));
+        INSERT INTO abc_wc_order_addresses VALUES (9, 'Canary', 'High')"
     local status=0
     pull_workstation --skip-files || status=$?
     expect_ok "pull succeeds" "$status"
@@ -763,6 +775,8 @@ scenario_pseudonymize_keep_users() {
     expect_eq "its password still works" \
         "$(site_wp workstation user check-password admin wpsb-e2e-admin > /dev/null 2>&1; echo $?)" 0
     expect_eq "everyone else is pseudonymized" "$(sql workstation "SELECT user_login FROM abc_users WHERE ID = 2")" user-2
+    expect_eq "the linked address retains the full pseudonymous user ID" \
+        "$(sql workstation "SELECT CONCAT(first_name, ' ', last_name) FROM abc_wc_order_addresses WHERE order_id = 9")" "User $large_id"
     expect_no_leaks workstation
 }
 

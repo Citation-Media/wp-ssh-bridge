@@ -800,7 +800,7 @@ func fnvIdentifier(value []byte) uint64 {
 		hash ^= uint64(c)
 		hash *= 1099511628211
 	}
-	return hash | identityRefKept
+	return hash | (1 << 62)
 }
 
 func (w *filterWorker) identity() personIdentity {
@@ -962,7 +962,7 @@ func (w *filterWorker) noteName(name []byte, identity personIdentity) {
 		return
 	}
 	names.record(key, prefixes, identity)
-	w.scanner.rowNames = append(w.scanner.rowNames, rowName{key: key, ref: identity.ref(), namePrefixes: prefixes})
+	w.scanner.rowNames = append(w.scanner.rowNames, rowName{key: key, ref: identity, namePrefixes: prefixes})
 }
 
 // collectAutomaticNames does for a table without a rule what collectNames does with one, so

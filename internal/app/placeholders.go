@@ -98,7 +98,11 @@ func (a *App) createPlaceholders(ctx context.Context, root string, cfg Config) {
 // readSourceImages runs the embedded script at the source, without its plugins and themes.
 func (a *App) readSourceImages(ctx context.Context, root string, target RemoteTarget) (sourceImages, error) {
 	code := "$private = array(" + phpStringList(privateUploadDirectories) + ");\n" + strings.TrimPrefix(sourceImagesScript, "<?php\n")
-	output, err := a.outputSSH(ctx, root, target, a.remoteWPCommand(target, "eval", code))
+	// Booting WordPress to inspect the media library can start due cron jobs
+	// and write the doing_cron lock to the source. Suppress the scheduler for
+	// this invocation only, after the site's own wp-config.php has run.
+	const noCron = `--exec=WP_CLI::add_hook("after_wp_config_load", static function () { if (!defined("DISABLE_WP_CRON")) define("DISABLE_WP_CRON", true); });`
+	output, err := a.outputSSH(ctx, root, target, a.remoteWPCommand(target, noCron, "eval", code))
 	if err != nil {
 		return sourceImages{}, err
 	}

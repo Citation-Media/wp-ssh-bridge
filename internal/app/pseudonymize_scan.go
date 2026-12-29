@@ -131,7 +131,8 @@ type piiScanner struct {
 }
 
 type rowName struct {
-	key, ref uint64
+	key uint64
+	ref personIdentity
 	namePrefixes
 }
 
@@ -1174,7 +1175,7 @@ func (s *piiScanner) matchName(text []byte, i int, copied int) (scanMatch, int) 
 	// One byte beyond the longest stored name, so a name of exactly that length still fits.
 	var buffer [nameMaxBytes + 1]byte
 	length, words, position := 0, 0, i
-	bestEnd, bestRef := 0, uint64(0)
+	bestEnd, bestRef := 0, personIdentity{}
 	for words < nameMaxWords {
 		wordStart := position
 		for position < len(text) {
@@ -1251,16 +1252,16 @@ func (s *piiScanner) nameMayEndAt(text []byte, position int, gap int) bool {
 	return true
 }
 
-func (s *piiScanner) nameResult(i int, bestEnd int, bestRef uint64) (scanMatch, int) {
+func (s *piiScanner) nameResult(i int, bestEnd int, bestRef personIdentity) (scanMatch, int) {
 	if bestEnd == 0 {
 		return scanMatch{}, 0
 	}
 	s.other++
-	s.buffer = identityFromRef(bestRef).appendDisplayName(s.buffer[:0])
+	s.buffer = bestRef.appendDisplayName(s.buffer[:0])
 	return scanMatch{start: i, end: bestEnd, replacement: s.buffer}, bestEnd
 }
 
-func (s *piiScanner) lookupName(key uint64) (uint64, bool) {
+func (s *piiScanner) lookupName(key uint64) (personIdentity, bool) {
 	if ref, ok := s.names.entries[key]; ok {
 		return ref, true
 	}
@@ -1269,5 +1270,5 @@ func (s *piiScanner) lookupName(key uint64) (uint64, bool) {
 			return s.rowNames[i].ref, true
 		}
 	}
-	return 0, false
+	return personIdentity{}, false
 }

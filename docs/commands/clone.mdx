@@ -42,7 +42,7 @@ The difference to [`pull`](/docs/commands/pull) is what it does *not* do. A clon
       --db-password target_password
     ```
 
-    The source flags describe where to read from. The `--db-*` flags describe the database the cloned site will use once it lives on its new host. They are written into the copied `wp-config.php` before the database is imported, so the import and the finished site agree on the same credentials.
+    The source flags describe where to read from. The `--db-*` flags describe the database the cloned site will use once it lives on its new host. They are written into the copied `wp-config.php` before the database is imported, so the import and the finished site agree on the same credentials. The file must start with `<?php`. Keep the database settings in the first PHP block. The CLI leaves text after the closing tag untouched to avoid exposing credentials.
 
     Without `--db-prefix`, the target uses the source table prefix. With `--db-prefix`, the imported tables are renamed to that prefix after the import, together with the `user_roles` option of every site and the user meta keys WordPress derives from the prefix.
 
