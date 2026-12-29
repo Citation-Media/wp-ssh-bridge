@@ -1,4 +1,5 @@
 {
   "extends": "astro/tsconfigs/strict",
-  "include": [".blume/.astro/types.d.ts", "blume.config.ts", "pages/**/*", "docs/**/*.ts"]
+  "compilerOptions": { "types": ["node"] },
+  "include": [".blume/.astro/types.d.ts", "blume.config.ts", "analytics/**/*.ts", "pages/**/*", "docs/**/*.ts"]
 }

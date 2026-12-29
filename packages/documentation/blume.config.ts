@@ -1,8 +1,11 @@
 import { defineConfig } from "blume";
+import { cloudflare } from "blume/deploy";
+import { filesystem, githubReleases } from "blume/sources";
+import { docsOrigin, eventPath } from "./analytics/settings";
 
 // The public origin of the docs site. SITE_URL overrides it, for example to build
 // a copy for another host.
-const site = process.env.SITE_URL || "https://wp-ssh-bridge.citation.media";
+const site = process.env.SITE_URL || docsOrigin;
 
 export default defineConfig({
   title: "wp-ssh-bridge",
@@ -16,16 +19,15 @@ export default defineConfig({
       // stays free for the landing page in pages/index.astro.
       // The MDX pages live at the repository root, outside this package, so the
       // content and the site that renders it stay separable.
-      { type: "filesystem", root: "../../docs", prefix: "docs" },
+      filesystem({ root: "../../docs", prefix: "docs" }),
       // Every GitHub release becomes a changelog entry. Blume renders the
       // timeline at /changelog and a feed at /changelog/rss.xml. Builds pass
       // GITHUB_TOKEN so the API rate limit does not empty the changelog.
-      {
-        type: "github-releases",
+      githubReleases({
         prefix: "changelog",
         owner: "Citation-Media",
         repo: "wp-ssh-bridge",
-      },
+      }),
     ],
   },
 
@@ -53,7 +55,7 @@ export default defineConfig({
 
   // "Last updated" from git history. CI checks out with fetch-depth: 0 so the
   // dates are real; release-sourced changelog pages carry their own date.
-  lastModified: true,
+  lastModified: "git",
   dateFormat: { dateStyle: "medium" },
 
   markdown: {
@@ -61,7 +63,7 @@ export default defineConfig({
     code: { icons: true, wrap: false },
   },
 
-  ai: {
+  agents: {
     llmsTxt: {
       enabled: true,
       details: [
@@ -103,11 +105,29 @@ export default defineConfig({
     },
   },
 
-  deployment: {
-    // Server output is required for the MCP endpoint. Everything else stays
-    // prerendered, so the Worker only runs for /mcp and content negotiation.
-    output: "server",
-    adapter: "cloudflare",
-    site,
-  },
+  // Bundle the npm tracker once for all pages, including the custom homepage.
+  // Astro's page scripts persist across Blume's client-side navigations.
+  integrations: [
+    {
+      name: "docs-plausible",
+      hooks: {
+        "astro:config:setup"({ injectRoute, injectScript }) {
+          injectScript("page", `
+            import { init as initPlausible } from "@plausible-analytics/tracker";
+            if (location.origin === ${JSON.stringify(docsOrigin)}) {
+              initPlausible({ domain: location.hostname, endpoint: ${JSON.stringify(eventPath)} });
+            }
+          `);
+          injectRoute({
+            pattern: eventPath,
+            entrypoint: new URL("./analytics/event.ts", import.meta.url),
+            prerender: false,
+          });
+        },
+      },
+    },
+  ],
+
+  // The Worker handles MCP, Plausible events and content negotiation.
+  deployment: cloudflare({ output: "server", site }),
 });

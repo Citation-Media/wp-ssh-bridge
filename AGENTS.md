@@ -31,7 +31,7 @@ Do not copy broad README narrative, release marketing, internal implementation d
 The skill lives in `skills/wp-ssh-bridge-cli/`, the agentskills.io layout, and reaches users three ways at once:
 
 - **As an APM package.** `apm.yml` at the repository root makes the repo installable with `apm install Citation-Media/wp-ssh-bridge`. Its `marketplace:` block is the source for the catalogue served at `/marketplace.json`; regenerate that file with `npm run skill:pack` after a version bump, which runs `apm pack` and copies the result into `packages/documentation/public/`. The release workflow does not touch `apm.yml`, and `apm pack` reads the `version` from the tagged commit's copy, so set it in the release pull request, before tagging. Tag releases with a lightweight tag (`git tag vX.Y.Z <commit>`): `apm pack` records the SHA the tag points to, which for an annotated tag is the tag object instead of the release commit, so check the `sha` in the regenerated file.
-- **From the documentation site.** `ai.skills` in `packages/documentation/blume.config.ts` points at `skills/`, so every build bundles the directory into `/.well-known/agent-skills/` with a discovery index. `npx skills add https://wp-ssh-bridge.citation.media` reads that index, so the skill installs from the site without touching Git.
+- **From the documentation site.** `agents.skills` in `packages/documentation/blume.config.ts` points at `skills/`, so every build bundles the directory into `/.well-known/agent-skills/` with a discovery index. `npx skills add https://wp-ssh-bridge.citation.media` reads that index, so the skill installs from the site without touching Git.
 - **As a plain archive**, unpacked by hand from the same URL.
 
 Editing the skill therefore ships it on the next docs deploy. A `SKILL.md` with an invalid `name` or `description` is skipped with a build warning instead of published. Keep the layout as `skills/<name>/SKILL.md`: both APM and `npx skills` recognize it, and moving it would break all three routes.
@@ -92,7 +92,7 @@ Each archive is attached twice, under its versioned name and under a version-fre
 
 The changelog is generated from GitHub Releases by the `github-releases` content source, authenticated with `GITHUB_TOKEN`. Release notes are what users read, so write them well.
 
-The site is deployed to Cloudflare Workers as `wp-ssh-bridge-docs`, at https://wp-ssh-bridge.citation.media. Server output is required because the site hosts an MCP server at `/mcp`; every other route is prerendered.
+The site is deployed to Cloudflare Workers as `wp-ssh-bridge-docs`, at https://wp-ssh-bridge.citation.media. The Worker handles the MCP server at `/mcp`, the Plausible event proxy at `/api/event` and content negotiation. Documentation pages are prerendered.
 
 ### The First npm Publish
 
