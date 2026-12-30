@@ -56,3 +56,37 @@ test "names fold over Unicode without changing byte positions" {
         assert names.at(text, 0, []) == .Some((text.len(), p))
     }
 }
+
+test "names match in both Unicode spellings and report the bytes of the text" {
+    let p = Person { id: 5 }
+    // Learned and searched spellings, precomposed or with combining marks.
+    for (name, text) in [("José Müller", "Jose\u{301} Mu\u{308}ller"), ("Jose\u{301} Mu\u{308}ller", "JOSÉ MÜLLER"),
+        ("Nguyễn Ánh", "Nguye\u{302}\u{303}n A\u{301}nh"), ("김 민준", "\u{1100}\u{1175}\u{11b7} \u{1106}\u{1175}\u{11ab}\u{110c}\u{116e}\u{11ab}"),
+        ("İsmail Kaya", "ismail kaya")] {
+        let names = example_names()
+        let _ = names.note(name, p)
+        names.publish()
+        assert names.at(text, 0, []) == .Some((text.len(), p))
+        assert names.at("$text’s", 0, []) == .Some((text.len(), p))
+        assert names.at("$text.", 0, []) == .Some((text.len(), p))
+    }
+    let names = example_names()
+    let _ = names.note("José Test", p)
+    names.publish()
+    // A different accent is a different name.
+    assert names.at("Jose Test", 0, []).is_none()
+    assert names.at("Jose\u{300} Test", 0, []).is_none()
+}
+
+test "names start after an enclosed letter and may use recent scripts" {
+    let names = example_names()
+    let ids = identities_with_key("domain.invalid", [], "test key")
+    defer ids.wipe()
+    let _ = names.note("Anna Real", Person { id: 5 })
+    let _ = names.note("\u{105c0}\u{105c1} \u{105c2}\u{105c3}", Person { id: 6 })
+    names.publish()
+    let stats = ScanStats {}
+    let keep: Set<str> = Set.new()
+    let out = redact_text("ⒶAnna Real, \u{105c0}\u{105c1} \u{105c2}\u{105c3}", ids, names, keep, ScanOptions {}, mut stats) ?? []
+    assert std.text.from_utf8_slice(out)? == "ⒶUser 5, User 6"
+}

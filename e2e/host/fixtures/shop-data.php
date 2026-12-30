@@ -368,8 +368,11 @@ wpsb_insert(
 // gap, as text often has it, and signed in the same row.
 $wpdb->query( "CREATE TABLE {$wpdb->prefix}wpsb_aaa_log (id INT PRIMARY KEY, body TEXT)" );
 wpsb_insert( 'wpsb_aaa_log', array( 'id' => 1, 'body' => 'canaryticket   lastcanary and CANARYCOMMENTER LASTCANARY called' ) );
+// The accent as a combining mark, the way macOS writes it. The ticket below holds it as one character.
+wpsb_insert( 'wpsb_aaa_log', array( 'id' => 2, 'body' => "Canaryzoe\u{0301} Lastcanary called" ) );
 $wpdb->query( "CREATE TABLE {$wpdb->prefix}wpsb_tickets (id INT PRIMARY KEY, first_name VARCHAR(50), last_name VARCHAR(50), email VARCHAR(100), message TEXT)" );
 wpsb_insert( 'wpsb_tickets', array( 'id' => 1, 'first_name' => 'Canaryticket', 'last_name' => 'Lastcanary', 'email' => 'canary-ticket@realmail.test', 'message' => 'Thanks, canaryticket lastcanary' ) );
+wpsb_insert( 'wpsb_tickets', array( 'id' => 2, 'first_name' => "Canaryzo\u{00e9}", 'last_name' => 'Lastcanary', 'email' => 'canary-zoe@realmail.test', 'message' => 'Thanks' ) );
 wp_insert_comment(
 	array(
 		'comment_post_ID'      => $post,
