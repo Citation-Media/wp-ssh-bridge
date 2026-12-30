@@ -692,6 +692,8 @@ expect_free_text_replaced() { # database
     expect_eq "a form's other field stays" "$(sql "$1" "SELECT meta_value FROM abc_wpsb_form_entries WHERE id = 3")" blue
     expect_eq "a name in lower case with an odd gap, in a table before its owner's" \
         "$(sql "$1" "SELECT body FROM abc_wpsb_aaa_log WHERE id = 1 AND body LIKE 'Guest % and Guest % called'" | wc -l | tr -d ' ')" 1
+    expect_eq "a name with its accent as a combining mark" \
+        "$(sql "$1" "SELECT COUNT(*) FROM abc_wpsb_aaa_log WHERE id = 2 AND body LIKE 'Guest % called'")" 1
     expect_eq "a message signed by the row's own person" \
         "$(sql "$1" "SELECT message FROM abc_wpsb_tickets WHERE id = 1 AND message LIKE 'Thanks, Guest %'" | wc -l | tr -d ' ')" 1
     expect_eq "an article number shaped like a phone number stays" \

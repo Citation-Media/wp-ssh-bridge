@@ -67,6 +67,10 @@ test "site title fallback uses accented glyphs and limits length" {
     let .Some(mark) = media_title("I") else { assert false; return }
     assert mark.pixels[((mark.h.to_u64()/2) * mark.w.to_u64() + mark.w.to_u64()/2) * 4 + 3] > 128
     assert media_title("Müller & Söhne").is_some()
+    // The font has no Japanese glyphs. Leave them out without a box.
+    assert media_title("日本").is_none()
+    let .Some(mixed) = media_title("I日本") else { assert false; return }
+    assert mixed.w == mark.w && std.slice.eq(mixed.pixels.view_of(), mark.pixels.view_of())
 }
 
 test "rasterize a visible SVG and reject unusable logo candidates" {

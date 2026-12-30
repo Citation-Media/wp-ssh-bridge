@@ -51,10 +51,10 @@ test "normalization keeps identities together and ignores filenames" {
 }
 
 test "combining marks join a word while punctuation separates it" {
-    assert scan_name_char(0x301)
-    assert scan_name_char(0x20000)
-    assert !scan_name_char(0x2014)
-    assert !scan_name_char('1')
+    assert scan_name_char(std.text.Char(0x301))
+    assert scan_name_char(std.text.Char(0x20000))
+    assert !scan_name_char(std.text.Char(0x2014))
+    assert !scan_name_char(std.text.Char('1'))
     assert !scan_word_starts_at("́DE89", 2)
     assert scan_word_starts_at("—DE89", 3)
     assert scan_next("́DE89370400440532013000", 0, 0, false, false).kind == .None

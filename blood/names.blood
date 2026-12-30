@@ -28,26 +28,42 @@ priv fn name_gap(text: [u8], at: u64) -> u64 {
     if i-at > 16 { 0 } else { i-at }
 }
 
-// Fold without changing byte positions, including on legacy single-byte
-// text. Zero means punctuation, or a full output buffer.
+// Bytes read from the text and written to the folded name.
+@derive(Copy)
+priv struct NameChar { read: u64 = 0, wrote: u64 = 0 }
+
+// Fold case and join a letter with its combining marks, so both Unicode
+// spellings of é give the same name. Legacy single-byte text stays as is.
+// Zero means punctuation, or a full output buffer.
 @inline
-priv fn name_char(s: [u8], i: u64, mut dst: [u8], n: u64) -> u64 {
-    if n >= dst.len() { return 0 }
+priv fn name_char(s: [u8], i: u64, mut dst: [u8], n: u64) -> NameChar {
+    if n >= dst.len() { return NameChar {} }
     let b = s[i]
     if b < 128 {
-        if !std.text.is_ascii_alpha(b) && !(b is '-' | 39 | '.') { return 0 }
-        dst[n] = std.text.ascii_lower(b)
-        return 1
+        if !std.text.is_ascii_alpha(b) && !(b is '-' | 39 | '.') { return NameChar {} }
+        // Combining marks start at U+0300, encoded as 0xCC 0x80.
+        if i + 1 >= s.len() || s[i + 1] < 0xcc {
+            dst[n] = std.text.ascii_lower(b)
+            return NameChar { read: 1, wrote: 1 }
+        }
     }
     let d = std.bytes.decode_utf8_at(s, i) catch {
-        std.Malformed { .. } => { dst[n] = b; return 1 }
+        std.Malformed { .. } => { dst[n] = b; return NameChar { read: 1, wrote: 1 } }
     }
-    if d.len > dst.len()-n { return 0 }
-    if d.c != 0x2019 && !scan_name_char(d.c) { return 0 }
+    if b >= 128 && d.c != 0x2019 && !scan_name_char(d.c) { return NameChar {} }
+    let c = d.c
+    let end = i + d.len
+    while end < s.len() && s[end] >= 0xcc {
+        let .Ok(mark) = try std.bytes.decode_utf8_at(s, end) else { break }
+        let .Some(joined) = std.text.compose(c, mark.c) else { break }
+        c = joined
+        end += mark.len
+    }
     let bytes: [u8; 4] = [0u8; 4]
-    let width = std.bytes.encode_utf8_at(mut bytes, 0, std.text.lower_char(d.c)) ?? 0
-    for j in 0..d.len { dst[n+j] = if width == d.len { bytes[j] } else { s[i+j] } }
-    d.len
+    let width = std.bytes.encode_utf8_at(mut bytes, 0, std.text.lower_char(c)) ?? 0
+    if width > dst.len()-n { return NameChar {} }
+    for j in 0..width { dst[n+j] = bytes[j] }
+    NameChar { read: end-i, wrote: width }
 }
 
 @overflow(wrap)
@@ -84,10 +100,10 @@ priv fn Names.key(d: Names, s: [u8]) -> Option<NameKey> {
         if n > 0 { buf[n] = ' '; n += 1 }
         let start = n
         while i < s.len() {
-            let width = name_char(s, i, mut buf, n)
-            if width == 0 { break }
-            n += width
-            i += width
+            let step = name_char(s, i, mut buf, n)
+            if step.read == 0 { break }
+            n += step.wrote
+            i += step.read
         }
         if n == start { return .None }
         last = n-start
@@ -175,16 +191,17 @@ pub fn Names.at(d: Names, text: [u8], at: u64, row: Vec<NameEntry>) -> Option<(u
         let start = pos
         while pos < text.len() {
             if n == buf.len() { return best }
-            let width = name_char(text, pos, mut buf, n)
-            if width == 0 { break }
-            pos += width
-            n += width
+            let step = name_char(text, pos, mut buf, n)
+            if step.read == 0 { break }
+            pos += step.read
+            n += step.wrote
         }
         if pos == start { break }
         let gap = name_gap(text, pos)
         if idx == 0 {
             if gap == 0 || !d.possible(name_bucket(buf[0..n]), true, row) { break }
         } else {
+            // Trailing punctuation keeps its width, so n-end counts text bytes too.
             let end = name_end(buf[0..n])
             if idx == 1 && !d.possible(name_bucket(buf[0..end]), false, row) { break }
             if (pos == text.len() || !scan_digit(text[pos])) && !scan_has_at_marker(text, pos+gap) {

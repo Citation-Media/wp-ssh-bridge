@@ -62,7 +62,7 @@ pub fn scan_word_starts_at(s: [u8], i: u64) -> bool {
     let start = i - 1
     while start > 0 && i - start < 4 && (s[start] & 192) == 128 { start -= 1 }
     let prev = std.bytes.decode_utf8_at(s[0..i], start) catch { std.Malformed { .. } => return false }
-    (scan_unicode_flags(prev.c) & 1) == 0
+    !scan_word_char(prev.c)
 }
 
 priv fn scan_equal_fold(s: [u8], expected: str) -> bool {
@@ -110,16 +110,18 @@ priv fn scan_next(s: [u8], at: u64, copied: u64, emails_only: bool, skip_numbers
     ScanHit { next: s.len() }
 }
 
-priv fn scan_unicode_flags(c: u32) -> u32 {
-    let lo: u64 = 0
-    let hi = SCAN_RANGES.len()
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2
-        if (SCAN_RANGES[mid] >> 2) > c { hi = mid } else { lo = mid }
-    }
-    SCAN_RANGES[lo] & 3
+// Enclosed letters such as Ⓐ are alphabetic in Unicode, but symbols in text.
+// A name or number can start right after one.
+priv fn scan_enclosed(c: std.text.Char) -> bool {
+    (c >= 0x24b6 && c <= 0x24e9) || (c >= 0x1f130 && c <= 0x1f189)
 }
 
-pub fn scan_name_char(c: u32) -> bool {
-    (scan_unicode_flags(c) & 2) != 0
+// Letters, combining marks and numbers continue a word.
+priv fn scan_word_char(c: std.text.Char) -> bool {
+    (std.text.is_alphanumeric(c) && !scan_enclosed(c)) || std.text.mark_kind(c).is_some()
+}
+
+// Names consist of letters and combining marks.
+pub fn scan_name_char(c: std.text.Char) -> bool {
+    (std.text.is_alphabetic(c) && !scan_enclosed(c)) || std.text.mark_kind(c).is_some()
 }

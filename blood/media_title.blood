@@ -21,49 +21,48 @@ priv fn media_title_text(title: str) -> Vec<u32> {
     chars
 }
 
-// The sorted index maps each scalar to its advance and byte range in
-// the compressed atlas. Entry zero is the font's missing-glyph fallback.
-priv fn media_glyph(index: [u8], ch: u32) -> u64 {
-    let low: u64 = 0
-    let high = index.len() / 16
-    while low < high {
-        let mid = low + (high - low) / 2
-        let key = std.bytes.load_u32_le(index, mid * 16)
-        if key == ch { return mid * 16 }
-        if key < ch { low = mid + 1 } else { high = mid }
+// Collects glyph outlines as SVG path data. Fonts count up from the
+// baseline and SVG counts down from the top.
+priv struct TitlePath { d: str = "", pen: f32 = 0.0, ascent: f32 = 0.0 }
+
+impl text.font.OutlineSink for TitlePath {
+    fn move_to(mut sink: Self, x: f32, y: f32) {
+        sink.d.push("M${sink.pen + x} ${sink.ascent - y}")
     }
-    0
+    fn line_to(mut sink: Self, x: f32, y: f32) {
+        sink.d.push("L${sink.pen + x} ${sink.ascent - y}")
+    }
+    fn quad_to(mut sink: Self, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.d.push("Q${sink.pen + cx} ${sink.ascent - cy} ${sink.pen + x} ${sink.ascent - y}")
+    }
+    fn cubic_to(mut sink: Self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        sink.d.push("C${sink.pen + c1x} ${sink.ascent - c1y} ${sink.pen + c2x} ${sink.ascent - c2y} ${sink.pen + x} ${sink.ascent - y}")
+    }
+    fn close(mut sink: Self) { sink.d.push("Z") }
 }
 
+// The title in white on a transparent background, 96 pixels to the em.
+// Characters the font lacks are left out. A title without any known
+// character gives no image, so the placeholder stays a plain color.
 priv fn media_title(title: str) -> Option<image.Image> {
     let chars = media_title_text(title)
     if chars.is_empty() { return .None }
-    let index = std.enc.base64_decode_vec(MEDIA_FONT_INDEX, .Standard) ?? []
-    let data = std.enc.base64_decode_vec(MEDIA_FONT_DATA[MEDIA_FONT_PREFIX..MEDIA_FONT_DATA.len()], .Standard) ?? []
-    if index.len() < 16 || data.is_empty() { return .None }
-    let glyphs: Vec<(u64, u64, u64)> = []
-    let width: u64 = 0
+    let packed = std.enc.base64_decode_vec(MEDIA_FONT[MEDIA_FONT_PREFIX..MEDIA_FONT.len()], .Standard) ?? []
+    let font = std.compress.deflate.inflate_raw(packed, 1048576) ?? []
+    let .Ok(face) = try text.font.Face.from_bytes(font) else { return .None }
+    let metrics = face.metrics()
+    let scale = metrics.units_per_em.to_f64() / 96.0
+    let path = TitlePath { ascent: metrics.ascent.to_f32() }
+    let scratch = text.font.Scratch.new()
     for ch in chars {
-        let i = media_glyph(index, ch)
-        let advance = std.bytes.load_u32_le(index, i + 4).to_u64()
-        let from = std.bytes.load_u32_le(index, i + 8).to_u64()
-        let end = std.bytes.load_u32_le(index, i + 12).to_u64()
-        glyphs.push((advance, from, end))
-        width += advance
+        let .Some(glyph) = face.glyph_id(ch) else { continue }
+        let .Ok(_) = try face.outline_into(glyph, mut scratch, mut path) else { return .None }
+        path.pen += face.advance_width(glyph).to_f32()
     }
-    let h = MEDIA_FONT_HEIGHT
-    let pixels: Vec<u8> = std.Vec.filled(width * h * 4, 255)
-    let x: u64 = 0
-    for item in glyphs {
-        let (w, start, end) = item
-        let mask = std.compress.deflate.inflate_raw(data[start..end], w * h) ?? []
-        if mask.len() != w * h { return .None }
-        for y in 0..h {
-            for dx in 0..w {
-                pixels[((y * width + x + dx) * 4) + 3] = mask[y * w + dx]
-            }
-        }
-        x += w
-    }
-    .Some(image.Image { w: width.to_u32(), h: h.to_u32(), pixels })
+    if path.d.is_empty() { return .None }
+    let w = std.f64.ceil(path.pen.to_f64() / scale)
+    let h = std.f64.ceil((metrics.ascent - metrics.descent).to_f64() / scale)
+    let picture = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${w * scale} ${h * scale}\"><path fill=\"#fff\" d=\"${path.d}\"/></svg>"
+    let .Ok(mark) = try svg.render(std.bytes.of_str(picture), w.to_u64(), h.to_u64()) else { return .None }
+    .Some(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move mark.pixels })
 }

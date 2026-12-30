@@ -88,7 +88,7 @@ Column comments and trigger bodies are scanned for email addresses too.
 The filter collects full names while it runs and replaces them in all text after that point. So the export starts with the tables that hold people: users, then customers and orders, then plugin tables whose columns look like they hold names, then comments. Options, posts, and everything else follow.
 
 - **Who counts:** users, WooCommerce and Easy Digital Downloads customers and order addresses, commenters, and the people in plugin tables with name columns or form fields such as `first_name` and `last_name`. A pingback's site name does not count.
-- **How it matches:** whole words, ignoring case, however they are spaced: `Anna Real`, `anna real`, `ANNA  REAL`, a line break or a no-break space between the words, `Anna Real's`, also inside typographic quotation marks or next to a dash.
+- **How it matches:** whole words, ignoring case, however they are spaced: `Anna Real`, `anna real`, `ANNA  REAL`, a line break or a no-break space between the words, `Anna Real's`, also inside typographic quotation marks or next to a dash. Accented letters match in both Unicode forms, so `José` is found whether the `é` is stored as one character or, as text from macOS often has it, as an `e` followed by a combining accent.
 - **In the same row:** a message signed with the name of the person who sent it is replaced too.
 
 ### What stays on purpose

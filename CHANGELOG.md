@@ -2,6 +2,18 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
+## [0.11.1] - 2026-12-30
+
+### Changed
+
+- The CLI now builds with Blood 0.0.28.
+- Titles on placeholder images are drawn from the original font instead of a built-in bitmap, which makes the binary about 5% smaller.
+
+### Fixed
+
+- Pseudonymization now finds a known name in free text when its accents are stored in the other Unicode form, as text written on macOS often has them. Before, `José Real` in a post stayed readable if the `é` consisted of an `e` and a combining accent while the customer record used a single character.
+- Names in scripts added to Unicode since version 15 are recognized too.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added
@@ -172,6 +184,7 @@ All notable changes to `wp-ssh-bridge` are documented in this file.
 
 - Prevent protocol-less multisite domain mappings from rewriting a newly generated local hostname a second time. A mapping such as `acme-group.de` to `acme-group.de.ddev.site` now updates bare domains and complete URLs exactly once ([#7]).
 
+[0.11.1]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Citation-Media/wp-ssh-bridge/compare/v0.8.1...v0.9.0
