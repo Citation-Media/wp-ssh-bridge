@@ -2,6 +2,12 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- The CLI now builds with Blood 0.0.30, which makes the Linux binary about 4% smaller.
+
 ## [0.11.1] - 2026-12-30
 
 ### Changed
