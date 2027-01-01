@@ -8,12 +8,12 @@
     {
       "name": "wp-ssh-bridge-cli",
       "description": "Install, set up, operate, and troubleshoot the wp-ssh-bridge CLI for pulling, cloning, and pushing WordPress databases and files over SSH.",
-      "version": "0.11.1",
+      "version": "0.11.2",
       "source": {
         "source": "github",
         "repo": "Citation-Media/wp-ssh-bridge",
-        "ref": "v0.11.1",
-        "sha": "841b18cdf307c3e954b80eb162c916852d47a5f4",
+        "ref": "v0.11.2",
+        "sha": "773be5d0b9e53d1277b9b58ca5493ec6d56fe20b",
         "tag_pattern": "v{version}"
       }
     }
