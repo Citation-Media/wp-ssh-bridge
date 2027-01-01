@@ -4,7 +4,7 @@ The CLI starts at [main.blood](main.blood). Release builds target Linux and macO
 
 ## Build
 
-Install [Blood v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang and the development files for zlib and libdeflate. On Debian and Ubuntu install `clang zlib1g-dev libdeflate-dev`. On Apple Silicon install Xcode command line tools and run `brew install libdeflate`. The [manifest](package.blood) pins the toolchain and [package.lock](package.lock) pins the Blood image, SVG and font packages. The first build needs access to those packages. From the repository root on Linux, run
+Install [Blood v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang and the development files for zlib and libdeflate. On arm64 the compiler requires Clang 18 or Apple Clang 17, or newer. On Debian and Ubuntu install `clang zlib1g-dev libdeflate-dev`. On Apple Silicon install Xcode command line tools and run `brew install libdeflate`. The [manifest](package.blood) pins the toolchain and [package.lock](package.lock) pins the Blood image, SVG and font packages. The first build needs access to those packages. From the repository root on Linux, run
 
 ```bash
 (cd blood && blood -V && blood pkg fetch)

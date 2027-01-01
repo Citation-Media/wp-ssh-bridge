@@ -1,6 +1,6 @@
 Package {
     name: "bridge"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     entry: "bridge.main"
     deps: [Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "text.font", source: .Blood }]
     ffi: Ffi {

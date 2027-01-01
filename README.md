@@ -46,7 +46,7 @@ This repository is a monorepo:
 
 ## Development
 
-Use [Blood v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang, zlib and libdeflate. The [build guide](blood/README.md) covers dependencies, tests and benchmarks.
+Use [Blood v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang, zlib and libdeflate. The [build guide](blood/README.md) covers dependencies, tests and benchmarks.
 
 ```bash
 (cd blood && blood pkg fetch)
