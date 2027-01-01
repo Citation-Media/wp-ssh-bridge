@@ -2,7 +2,7 @@
 
 All notable changes to `wp-ssh-bridge` are documented in this file.
 
-## [Unreleased]
+## [0.11.2] - 2027-01-01
 
 ### Changed
 
